@@ -281,7 +281,7 @@ internal sealed class BotWindow : Form
         tabs.AddPages(chatTab, repliesTab, musicTab, statsTab, settingsTab);
         tabs.SelectedTab = chatTab;
         Controls.AddRange(new Control[] { tabs, settingsFeedback, status, account, header });
-        var liveOptions = new Panel { Dock = DockStyle.Top, Height = 30, Padding = new Padding(8, 0, 8, 0) };
+        var liveOptions = new Panel { Dock = DockStyle.Top, Height = 40, Padding = new Padding(8, 0, 8, 0) };
         var liveOptionsLeft = new FlowLayoutPanel { Dock = DockStyle.Left, AutoSize = true, WrapContents = false, Padding = Padding.Empty };
         var liveStatus = new Label { AutoSize = true, Margin = new Padding(3, 6, 12, 0) };
         var spamStatus = new Label { AutoSize = true, Dock = DockStyle.Right, TextAlign = ContentAlignment.MiddleRight, Margin = new Padding(8, 6, 3, 0) };
