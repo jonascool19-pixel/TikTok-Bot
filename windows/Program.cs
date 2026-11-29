@@ -66,7 +66,11 @@ internal sealed class BotWindow : Form
         ErrorLog.Configure(data);
         comments.LoadVoicePreferences(data);
         gifts = new LiveGiftFeed(this, comments.AnnounceGift);
-        browser.CreationProperties = new CoreWebView2CreationProperties { UserDataFolder = Path.Combine(data, "BotProfile") };
+        browser.CreationProperties = new CoreWebView2CreationProperties
+        {
+            UserDataFolder = Path.Combine(data, "BotProfile"),
+            AdditionalBrowserArguments = "--disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows"
+        };
         Text = "TikTok-Bot";
         Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         StartPosition = FormStartPosition.CenterScreen;
@@ -815,28 +819,27 @@ internal sealed class BotWindow : Form
                 if (!root) return 'missing-chat';
                 const editorSelector = '[data-e2e=chat-input][contenteditable], [data-e2e=chat-input] [contenteditable], ' +
                     '[contenteditable][role=textbox], [contenteditable][maxlength=""150""]';
-                const sendSelector = '[data-e2e=chat-send], [data-e2e=chat-send-button], [data-e2e=chat-send-btn], ' +
-                    '[aria-label=""Send message""], [aria-label=""Senden""], [aria-label=""Send""], ' +
-                    '[data-e2e=live-chat-send]';
+                const sendSelector = '[data-e2e*=""send"" i], [aria-label*=""send"" i], [aria-label*=""senden"" i], ' +
+                    '[title*=""send"" i], [title*=""senden"" i], button[type=""submit""]';
                 const visible = node => node.getClientRects().length > 0 && getComputedStyle(node).visibility === 'visible';
-                let scope = root;
-                let editor, send;
-                for (let depth = 0; scope && scope !== document.body && depth < 5; depth++, scope = scope.parentElement) {
-                    const editors = Array.from(scope.querySelectorAll(editorSelector)).filter(e => e.isContentEditable && visible(e));
-                    if (editors.length > 1) return 'ambiguous';
-                    if (!editors.length) continue;
-                    editor = editors[0];
-                    const buttons = Array.from(scope.querySelectorAll(sendSelector)).filter(visible);
-                    const candidates = buttons.filter(node => !buttons.some(other => other !== node && node.contains(other)));
-                    if (candidates.length > 1) return 'ambiguous';
-                    if (candidates.length === 1) { send = candidates[0]; break; }
-                    const form = editor.closest(""form"");
-                    if (form && scope.contains(form)) {
-                        const submit = Array.from(form.querySelectorAll(""button[type=submit]"")).filter(visible);
-                        if (submit.length === 1) { send = submit[0]; break; }
+                const editors = Array.from(root.querySelectorAll(editorSelector)).filter(e => e.isContentEditable && visible(e));
+                if (editors.length > 1) return 'ambiguous';
+                if (!editors.length) return 'missing-editor';
+                let editor = editors[0];
+                const findSend = anchor => {
+                    const scopes = [];
+                    const form = anchor.closest('form');
+                    if (form && root.contains(form)) scopes.push(form);
+                    for (let scope = anchor.parentElement, depth = 0; scope && root.contains(scope) && depth < 8; scope = scope.parentElement, depth++)
+                        scopes.push(scope);
+                    scopes.push(root);
+                    for (const scope of scopes) {
+                        const buttons = Array.from(scope.querySelectorAll(sendSelector)).filter(visible);
+                        const candidates = buttons.filter(node => !buttons.some(other => other !== node && node.contains(other)));
+                        if (candidates.length === 1) return candidates[0];
                     }
-                }
-                if (!editor) return 'missing-editor';
+                    return null;
+                };
 
                 if ((editor.innerText || '').replace(/[\u200B\uFEFF]/g, '').trim()) return 'draft';
                 editor.focus({ preventScroll: true });
@@ -845,35 +848,32 @@ internal sealed class BotWindow : Form
                 if (document.activeElement !== editor) return 'focus';
                 const normalize = text => text.replace(/\s+/g, ' ').trim();
                 if (!document.execCommand('insertText', false, reply) || normalize(editor.innerText || '') !== normalize(reply)) return 'insert';
+                editor = document.activeElement;
+                if (!editor || !editor.isContentEditable || normalize(editor.innerText || '') !== normalize(reply)) return 'insert';
+                const send = findSend(editor);
                 if (!send) return 'enter';
                 if (send.disabled || send.getAttribute('aria-disabled') === 'true') return 'disabled';
                 send.click();
-                return 'submitted';
+                return 'clicked';
             })()");
-            if (result != "\"enter\"" && result != "\"submitted\"") recentBotReplies.Remove(ReplyFingerprint(reply));
-            if (result == "\"enter\"")
+            if (result != "\"enter\"" && result != "\"clicked\"") recentBotReplies.Remove(ReplyFingerprint(reply));
+            if (result == "\"enter\"" || result == "\"clicked\"")
             {
-                if (IsDisposed || target != watchedRoom || !comments.ChatAvailable || !IsAllowedRoom(core.Source, target))
-                    return fallback + "Das gespeicherte LIVE ist nicht verbunden.";
-                // Send a key to this WebView only. Web pages can ignore synthetic DOM keyboard events.
-                const string enter = "\"key\":\"Enter\",\"code\":\"Enter\",\"windowsVirtualKeyCode\":13";
-                await core.CallDevToolsProtocolMethodAsync("Input.dispatchKeyEvent", "{\"type\":\"keyDown\",\"text\":\"\\r\"," + enter + "}");
-                await core.CallDevToolsProtocolMethodAsync("Input.dispatchKeyEvent", "{\"type\":\"keyUp\"," + enter + "}");
-                nextReplyTime = DateTime.UtcNow.Add(ReplyPause);
-                await System.Threading.Tasks.Task.Delay(500);
-                if (IsDisposed || target != watchedRoom || !IsAllowedRoom(core.Source, target))
-                    return fallback + "Das gespeicherte LIVE ist nicht verbunden.";
-                var cleared = await core.ExecuteScriptAsync(@"(() => {
-                    const editor = document.activeElement;
-                    return !!editor && editor.isContentEditable &&
-                        !(editor.innerText || '').replace(/[\u200B\uFEFF]/g, '').trim();
-                })()");
-                if (cleared == "true") result = "\"submitted\"";
-                else
+                bool delivered = await ConfirmReplySent(core, target, reply);
+                if (!delivered && result == "\"enter\"")
                 {
-                    ErrorLog.Write("Chatantworten", "TikTok hat die Enter-Eingabe nicht bestätigt (enter-unconfirmed).");
-                    return fallback + "Versand per Enter nicht bestätigt. Prüfe den LIVE-Chat.";
+                    var clicked = await ClickReplySendButton(core, target, reply);
+                    if (clicked == "\"clicked\"") delivered = await ConfirmReplySent(core, target, reply);
                 }
+                else if (!delivered && result == "\"clicked\"")
+                    delivered = await PressReplyEnter(core, target) && await ConfirmReplySent(core, target, reply);
+                if (!delivered)
+                {
+                    recentBotReplies.Remove(ReplyFingerprint(reply));
+                    ErrorLog.Write("Chatantworten", "TikTok hat die vorbereitete Nachricht weder im Chat bestätigt noch das Eingabefeld geleert (send-unconfirmed).");
+                    return fallback + "TikTok hat die Antwort nicht angenommen. Details stehen im Fehlerlog.";
+                }
+                result = "\"submitted\"";
             }
             if (result == "\"submitted\"")
             {
@@ -906,6 +906,78 @@ internal sealed class BotWindow : Form
             return fallback + "TikTok-Sendeversuch fehlgeschlagen.";
         }
         finally { sendingReply = false; }
+    }
+
+    private async System.Threading.Tasks.Task<bool> ConfirmReplySent(Microsoft.Web.WebView2.Core.CoreWebView2 core, string target, string reply)
+    {
+        var json = new System.Web.Script.Serialization.JavaScriptSerializer();
+        var script = @"(() => {
+            if ((location.origin + location.pathname.replace(/\/$/, '')).toLowerCase() !== " + json.Serialize(target.ToLowerInvariant()) + @") return 'room';
+            const root = document.querySelector('[data-e2e=live-chat-container], [data-e2e=chat-room]');
+            if (!root) return 'waiting';
+            const normalize = text => (text || '').replace(/[\u200B\uFEFF]/g, '').replace(/\s+/g, ' ').trim();
+            const expected = normalize(" + json.Serialize(reply) + @");
+            const rows = Array.from(root.querySelectorAll('[data-e2e=chat-message]'));
+            if (rows.some(row => normalize(row.innerText).endsWith(expected))) return 'sent';
+            const editors = Array.from(root.querySelectorAll('[data-e2e=chat-input][contenteditable], [data-e2e=chat-input] [contenteditable], [contenteditable][role=textbox], [contenteditable][maxlength=""150""]'))
+                .filter(node => node.isContentEditable && node.getClientRects().length > 0 && getComputedStyle(node).visibility === 'visible');
+            if (editors.length !== 1) return 'waiting';
+            const current = normalize(editors[0].innerText);
+            if (!current) return 'cleared';
+            return current === expected ? 'draft' : 'changed';
+        })()";
+        for (var attempt = 0; attempt < 10; attempt++)
+        {
+            if (IsDisposed || target != watchedRoom || !comments.ChatAvailable || !IsAllowedRoom(core.Source, target)) return false;
+            var result = await core.ExecuteScriptAsync(script);
+            if (result == "\"sent\"" || result == "\"cleared\"") return true;
+            if (result == "\"changed\"" || result == "\"room\"") return false;
+            await System.Threading.Tasks.Task.Delay(250);
+        }
+        return false;
+    }
+
+    private async System.Threading.Tasks.Task<string> ClickReplySendButton(Microsoft.Web.WebView2.Core.CoreWebView2 core, string target, string reply)
+    {
+        var json = new System.Web.Script.Serialization.JavaScriptSerializer();
+        var script = @"(() => {
+            if ((location.origin + location.pathname.replace(/\/$/, '')).toLowerCase() !== " + json.Serialize(target.ToLowerInvariant()) + @") return 'room';
+            const root = document.querySelector('[data-e2e=live-chat-container], [data-e2e=chat-room]');
+            if (!root) return 'missing-chat';
+            const visible = node => node.getClientRects().length > 0 && getComputedStyle(node).visibility === 'visible';
+            const editors = Array.from(root.querySelectorAll('[data-e2e=chat-input][contenteditable], [data-e2e=chat-input] [contenteditable], [contenteditable][role=textbox], [contenteditable][maxlength=""150""]'))
+                .filter(node => node.isContentEditable && visible(node));
+            if (editors.length !== 1) return 'missing-editor';
+            const editor = editors[0];
+            const normalize = text => (text || '').replace(/[\u200B\uFEFF]/g, '').replace(/\s+/g, ' ').trim();
+            if (normalize(editor.innerText) !== normalize(" + json.Serialize(reply) + @")) return 'draft-changed';
+            const selector = '[data-e2e*=""send"" i], [aria-label*=""send"" i], [aria-label*=""senden"" i], [title*=""send"" i], [title*=""senden"" i], button[type=""submit""]';
+            const scopes = [];
+            const form = editor.closest('form');
+            if (form && root.contains(form)) scopes.push(form);
+            for (let scope = editor.parentElement, depth = 0; scope && root.contains(scope) && depth < 8; scope = scope.parentElement, depth++) scopes.push(scope);
+            scopes.push(root);
+            for (const scope of scopes) {
+                const buttons = Array.from(scope.querySelectorAll(selector)).filter(visible);
+                const candidates = buttons.filter(node => !buttons.some(other => other !== node && node.contains(other)));
+                if (candidates.length !== 1) continue;
+                const send = candidates[0];
+                if (send.disabled || send.getAttribute('aria-disabled') === 'true') return 'disabled';
+                send.click();
+                return 'clicked';
+            }
+            return 'missing-button';
+        })()";
+        return await core.ExecuteScriptAsync(script);
+    }
+
+    private async System.Threading.Tasks.Task<bool> PressReplyEnter(Microsoft.Web.WebView2.Core.CoreWebView2 core, string target)
+    {
+        if (IsDisposed || target != watchedRoom || !comments.ChatAvailable || !IsAllowedRoom(core.Source, target)) return false;
+        const string enter = "\"key\":\"Enter\",\"code\":\"Enter\",\"windowsVirtualKeyCode\":13";
+        await core.CallDevToolsProtocolMethodAsync("Input.dispatchKeyEvent", "{\"type\":\"keyDown\",\"text\":\"\\r\"," + enter + "}");
+        await core.CallDevToolsProtocolMethodAsync("Input.dispatchKeyEvent", "{\"type\":\"keyUp\"," + enter + "}");
+        return true;
     }
 
     private bool VerifyHeaderActions()
