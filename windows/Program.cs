@@ -111,6 +111,7 @@ internal sealed class BotWindow : Form
         var music = new MusicQueue(() => comments.ChatAvailable, data, ShowSettingsFeedback, commands) { Dock = DockStyle.Fill };
         var learning = new ChatLearning(data, ShowSettingsFeedback) { Dock = DockStyle.Fill };
         var replies = new ChatReplies(() => music.RequestsEnabled, data, ShowSettingsFeedback, commands, learning) { Dock = DockStyle.Fill };
+        var spam = new SpamProtection(data, ShowSettingsFeedback) { Dock = DockStyle.Fill };
         BindSetting("mute-live", muteLive);
         music.BindSettings(BindSetting);
         replies.BindSettings(BindSetting);
@@ -150,6 +151,7 @@ internal sealed class BotWindow : Form
             unread = Math.Min(messages.Count, unread + 1);
             refreshBell();
         };
+        spam.SpamDetected += notify;
         bell.Click += delegate
         {
             while (notices.Items.Count > 0) notices.Items[0].Dispose();
@@ -211,7 +213,19 @@ internal sealed class BotWindow : Form
         comments.IsOwnComment = IsOwnComment;
         comments.ViewerComment += async (handle, name, message) =>
         {
+            var candidate = spam.Evaluate(handle, name, message, DateTime.UtcNow);
+            if (candidate != null)
+            {
+                if (spam.AutoMuteEnabled)
+                {
+                    var result = await MuteLiveViewer(candidate);
+                    spam.RecordMuteResult(candidate, result);
+                    notify("Spam-Schutz @" + candidate.Handle + ": " + result);
+                }
+                return true;
+            }
             if (!await music.ConsiderRequest(handle, name, message)) replies.ConsiderLiveComment(message, music.RequestsEnabled, handle);
+            return false;
         };
         browser.NavigationStarting += delegate { music.ResetChoices(); replies.ResetLiveContext(); };
         musicTab.Controls.Add(music);
@@ -267,8 +281,10 @@ internal sealed class BotWindow : Form
         tabs.AddPages(chatTab, repliesTab, musicTab, statsTab, settingsTab);
         tabs.SelectedTab = chatTab;
         Controls.AddRange(new Control[] { tabs, settingsFeedback, status, account, header });
-        var liveOptions = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, Padding = new Padding(8, 0, 8, 0) };
+        var liveOptions = new Panel { Dock = DockStyle.Top, Height = 30, Padding = new Padding(8, 0, 8, 0) };
+        var liveOptionsLeft = new FlowLayoutPanel { Dock = DockStyle.Left, AutoSize = true, WrapContents = false, Padding = Padding.Empty };
         var liveStatus = new Label { AutoSize = true, Margin = new Padding(3, 6, 12, 0) };
+        var spamStatus = new Label { AutoSize = true, Dock = DockStyle.Right, TextAlign = ContentAlignment.MiddleRight, Margin = new Padding(8, 6, 3, 0) };
         Action<bool> updateLiveStatus = connected =>
         {
             liveStatus.ForeColor = SystemInformation.HighContrast ? SystemColors.ControlText :
@@ -278,6 +294,17 @@ internal sealed class BotWindow : Form
         };
         updateLiveStatus(false);
         comments.ConnectionChanged += updateLiveStatus;
+        Action updateSpamStatus = delegate
+        {
+            var connected = comments.ChatAvailable;
+            spamStatus.Text = spam.AutoMuteEnabled ? "● Spam-Auto-Stumm an" : "● Beobachtungsmodus an";
+            if (!connected) spamStatus.Text += " · wartet auf Chat";
+            spamStatus.ForeColor = SystemInformation.HighContrast ? SystemColors.ControlText :
+                (theme.Name == "Klar" ? Color.DarkGreen : Color.PaleGreen);
+        };
+        spam.ModeChanged += updateSpamStatus;
+        comments.ConnectionChanged += delegate { updateSpamStatus(); };
+        updateSpamStatus();
         var nickname = new Button { Text = "Bot-Profil / Spitzname ändern", AutoSize = true };
         nickname.Click += delegate
         {
@@ -294,7 +321,8 @@ internal sealed class BotWindow : Form
         {
             if (browser.CoreWebView2 != null) browser.CoreWebView2.IsMuted = muteLive.Checked;
         };
-        liveOptions.Controls.AddRange(new Control[] { liveStatus, monitor, nickname, muteLive });
+        liveOptionsLeft.Controls.AddRange(new Control[] { liveStatus, monitor, nickname, muteLive });
+        liveOptions.Controls.AddRange(new Control[] { spamStatus, liveOptionsLeft });
         ConfigureLiveMonitor(() => tabs.SelectedTab == settingsTab && Equals(menu.SelectedItem, liveTab.Text));
         var accountTab = new TabPage("Bot-Konto");
         var accountTools = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, Padding = new Padding(12) };
@@ -407,7 +435,9 @@ internal sealed class BotWindow : Form
         learningTab.Controls.Add(learning);
         var ownRepliesTab = new TabPage("Eigene Chatantworten");
         ownRepliesTab.Controls.Add(replies.RuleEditor);
-        var settingsPages = new[] { accountTab, liveTab, errorTab, intervalsTab, designsTab, speechTab, replyFiltersTab,
+        var spamTab = new TabPage("Spam-Schutz");
+        spamTab.Controls.Add(spam);
+        var settingsPages = new[] { accountTab, liveTab, errorTab, intervalsTab, designsTab, speechTab, replyFiltersTab, spamTab,
             commandsTab, helpTab, learningTab, ownRepliesTab }.OrderBy(page => page.Text, StringComparer.Create(
                 System.Globalization.CultureInfo.GetCultureInfo("de-DE"), true)).Concat(new[] { updatesTab });
         foreach (var page in settingsPages)
@@ -623,7 +653,7 @@ internal sealed class BotWindow : Form
                             await LiveComments.VerifyReader(core) && VerifyErrorLog() && LiveComments.VerifyVoicePreferences(data) &&
                             VerifyHeaderActions() && VerifyLoginButton() && SpeechFilters.Verify(data) &&
                             await MusicQueue.VerifyChoices(data) && MusicCommands.Verify(data) && ChatLearning.Verify(data) && LiveStats.Verify(data) &&
-                            await ChatReplies.VerifyBundledModel())
+                            await ChatReplies.VerifyBundledModel() && SpamProtection.VerifyDetection())
                             ExitCode = 0;
                     }
                     finally { Close(); }
@@ -978,6 +1008,97 @@ internal sealed class BotWindow : Form
         await core.CallDevToolsProtocolMethodAsync("Input.dispatchKeyEvent", "{\"type\":\"keyDown\",\"text\":\"\\r\"," + enter + "}");
         await core.CallDevToolsProtocolMethodAsync("Input.dispatchKeyEvent", "{\"type\":\"keyUp\"," + enter + "}");
         return true;
+    }
+
+    private async System.Threading.Tasks.Task<string> MuteLiveViewer(SpamProtection.SpamCandidate candidate)
+    {
+        const string unavailable = "Mute nicht möglich; TikTok-Menü oder Moderatorrechte nicht erkannt.";
+        var core = browser.CoreWebView2;
+        var target = watchedRoom;
+        if (candidate == null || core == null || !comments.ChatAvailable || !IsAllowedRoom(core.Source, target))
+            return "LIVE nicht verbunden; nur protokolliert.";
+        try
+        {
+            var json = new System.Web.Script.Serialization.JavaScriptSerializer();
+            var openScript = @"(() => {
+                if ((location.origin + location.pathname.replace(/\/$/, '')).toLowerCase() !== " + json.Serialize(target.ToLowerInvariant()) + @") return 'room';
+                const root = document.querySelector('[data-e2e=live-chat-container], [data-e2e=chat-room]');
+                if (!root) return 'missing-chat';
+                const wanted = " + json.Serialize(candidate.Handle.ToLowerInvariant()) + @";
+                const rows = Array.from(root.querySelectorAll('[data-e2e=chat-message]')).reverse();
+                const row = rows.find(item => {
+                    const owner = item.querySelector('[data-e2e=message-owner-name]');
+                    if (!owner) return false;
+                    const raw = owner.getAttribute('data-unique-id') || item.getAttribute('data-unique-id') || '';
+                    let fromLink = '';
+                    const link = owner.closest('a[href]') || owner.querySelector('a[href]');
+                    try { if (link) fromLink = new URL(link.href, location.href).pathname.match(/^\/@([\w.]{1,64})\/?$/)?.[1] || ''; } catch {}
+                    return (raw.replace(/^@/, '').toLowerCase() === wanted) || fromLink.toLowerCase() === wanted;
+                });
+                if (!row) return 'comment-not-visible';
+                const owner = row.querySelector('[data-e2e=message-owner-name]');
+                if (!owner) return 'comment-not-visible';
+                const link = owner.closest('a[href]') || owner.querySelector('a[href]');
+                if (link) link.addEventListener('click', event => event.preventDefault(), {once:true});
+                const button = owner.closest('button,[role=button]') || owner;
+                button.dispatchEvent(new MouseEvent('click', {bubbles:true, cancelable:true, view:window}));
+                return 'opened';
+            })()";
+            var opened = await core.ExecuteScriptAsync(openScript);
+            if (opened != "\"opened\"") return opened == "\"comment-not-visible\""
+                ? "Kommentar des Kontos nicht mehr sichtbar; nur protokolliert." : unavailable;
+            await System.Threading.Tasks.Task.Delay(350);
+            var durationScript = @"(() => {
+                const visible = node => node.getClientRects().length > 0 && getComputedStyle(node).visibility === 'visible';
+                const normalize = node => ((node.getAttribute('aria-label') || node.getAttribute('title') || node.innerText || node.textContent || '') + '')
+                    .replace(/\s+/g, ' ').trim().toLowerCase();
+                const items = Array.from(document.querySelectorAll('button,[role=menuitem],[role=button],[data-e2e*=""mute"" i],[data-e2e*=""stumm"" i]')).filter(visible);
+                const wanted = " + json.Serialize(candidate.MuteDurationSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture)) + @";
+                const durationMatch = text => {
+                    if (wanted === '0') return /(?:this|current|whole|entire|dieses|gesamte)\s+(?:live|livestream)|(?:live|livestream)\s+(?:session|stream|dauer)/i.test(text);
+                    const match = text.match(/(\d+)\s*(seconds?|secs?|sekunden?|sek|s\b|minutes?|mins?|minuten?|min\b)/i);
+                    if (!match) return false;
+                    const number = parseInt(match[1], 10);
+                    const seconds = /second|sec|sek|s\b/i.test(match[2]);
+                    const expectedSeconds = wanted === '5' || wanted === '30';
+                    const expected = wanted === '5' ? 5 : wanted === '30' ? 30 : wanted === '60' ? 1 : 5;
+                    return seconds === expectedSeconds && number === expected;
+                };
+                const duration = items.filter(item => durationMatch(normalize(item)));
+                if (duration.length === 1) { duration[0].click(); return 'duration-clicked'; }
+                if (duration.length > 1) return 'ambiguous-duration';
+                const mute = items.filter(item => /^(?:mute|mute user|mute account|stumm|stumm schalten|stummschalten|nutzer stummschalten|konto stummschalten)$/i.test(normalize(item)));
+                if (mute.length === 1) { mute[0].click(); return 'mute-opened'; }
+                if (mute.length > 1) return 'ambiguous-mute';
+                return 'mute-option-missing';
+            })()";
+            var action = await core.ExecuteScriptAsync(durationScript);
+            if (action == "\"duration-clicked\"")
+                return "Stummschaltung über TikTok ausgelöst (" + DurationLabel(candidate.MuteDurationSeconds) + ").";
+            if (action == "\"mute-opened\"")
+            {
+                await System.Threading.Tasks.Task.Delay(300);
+                var selected = await core.ExecuteScriptAsync(durationScript);
+                if (selected == "\"duration-clicked\"")
+                    return "Stummschaltung über TikTok ausgelöst (" + DurationLabel(candidate.MuteDurationSeconds) + ").";
+                return "TikTok-Mute-Menü geöffnet, aber die gewünschte Dauer war nicht eindeutig; keine weitere Aktion ausgeführt.";
+            }
+            return action == "\"ambiguous-duration\"" || action == "\"ambiguous-mute\""
+                ? "Mehrere TikTok-Moderationsoptionen gefunden; aus Sicherheitsgründen nicht gestummschaltet."
+                : unavailable;
+        }
+        catch (Exception error)
+        {
+            ErrorLog.Write("Spam-Schutz", "TikTok konnte den Nutzer nicht stummschalten.", error);
+            return "TikTok-Stummschaltung fehlgeschlagen; im Fehlerlog protokolliert.";
+        }
+    }
+
+    private static string DurationLabel(int seconds)
+    {
+        if (seconds == 0) return "dieses LIVE";
+        if (seconds < 60) return seconds + " Sekunden";
+        return seconds / 60 + " Minuten";
     }
 
     private bool VerifyHeaderActions()

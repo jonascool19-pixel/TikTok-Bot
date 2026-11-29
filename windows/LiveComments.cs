@@ -30,7 +30,7 @@ internal sealed class LiveComments : UserControl
     private System.Threading.CancellationTokenSource characterSpeech;
     private int localVoiceCount;
     private readonly Queue<string> pending = new Queue<string>();
-    internal event Action<string, string, string> ViewerComment;
+    internal event Func<string, string, string, System.Threading.Tasks.Task<bool>> ViewerComment;
     internal Func<string, string, bool> IsOwnComment;
     internal Func<string, bool> ShouldReadComment;
     internal event Action<string, string> ViewerActivity;
@@ -295,10 +295,10 @@ internal sealed class LiveComments : UserControl
                 history.Items.Add(line);
                 history.TopIndex = history.Items.Count - 1;
                 if (IsOwnComment != null && IsOwnComment(comment.Handle, comment.Text)) continue;
-                if (read.Checked && (ShouldReadComment == null || ShouldReadComment(comment.Text))) Speak(line);
                 var onViewer = ViewerComment;
                 if (ViewerActivity != null) ViewerActivity(comment.Handle, comment.Name);
-                if (onViewer != null) onViewer(comment.Handle, comment.Name, comment.Text);
+                var spamComment = onViewer != null && await onViewer(comment.Handle, comment.Name, comment.Text);
+                if (!spamComment && read.Checked && (ShouldReadComment == null || ShouldReadComment(comment.Text))) Speak(line);
             }
         }
         catch (InvalidOperationException error) { ReportPollError(current, "LIVE-Chat vorübergehend nicht verfügbar.", error); }
