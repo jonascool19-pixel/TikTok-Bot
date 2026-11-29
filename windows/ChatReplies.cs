@@ -52,6 +52,8 @@ internal sealed class ChatReplies : UserControl
 
     private readonly MusicCommands commands;
     private readonly ChatLearning learning;
+    private readonly string directory;
+    private readonly Action<bool> saved;
     internal Control RuleEditor { get; private set; }
     internal Func<string, bool> ShouldReply;
 
@@ -59,6 +61,8 @@ internal sealed class ChatReplies : UserControl
     {
         this.commands = commands;
         this.learning = learning;
+        this.directory = directory;
+        this.saved = saved;
         var tools = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, Padding = new Padding(12), Tag = "card" };
         var example = new ThemeComboBox { Width = 290, DropDownStyle = ComboBoxStyle.DropDownList, AccessibleName = "Beispiel auswählen" };
         example.Items.Add("Beispiel auswählen …");
@@ -190,6 +194,52 @@ internal sealed class ChatReplies : UserControl
         bind("chat-auto-send", autoSend);
         bind("chat-local-ai", useAi);
         bind("chat-learning-enabled", learn);
+    }
+
+    internal void PersistSettings()
+    {
+        var values = new[] {
+            Tuple.Create("chat-replies-enabled", enabled.Checked),
+            Tuple.Create("chat-auto-game", autoGame.Checked),
+            Tuple.Create("chat-auto-send", autoSend.Checked),
+            Tuple.Create("chat-local-ai", useAi.Checked),
+            Tuple.Create("chat-learning-enabled", learn.Checked)
+        };
+        foreach (var value in values)
+            Persist(Path.Combine(directory, value.Item1 + ".txt"), value.Item2.ToString(), saved);
+        Persist(Path.Combine(directory, "chat-game.txt"), game.Text, saved);
+    }
+
+    internal static bool VerifySettingsPersistence(string directory)
+    {
+        using (var commands = new MusicCommands(directory, delegate { }))
+        using (var learning = new ChatLearning(directory, delegate { }))
+        {
+            Action<string, CheckBox> bind = (name, field) =>
+            {
+                var path = Path.Combine(directory, name + ".txt");
+                bool value;
+                if (File.Exists(path) && bool.TryParse(File.ReadAllText(path), out value)) field.Checked = value;
+                field.CheckedChanged += delegate { Persist(path, field.Checked.ToString(), delegate { }); };
+            };
+            using (var first = new ChatReplies(() => true, directory, delegate { }, commands, learning))
+            {
+                first.BindSettings(bind);
+                first.enabled.Checked = false;
+                first.autoGame.Checked = false;
+                first.autoSend.Checked = true;
+                first.useAi.Checked = true;
+                first.learn.Checked = true;
+                first.game.Text = "Rundlauf Test";
+                first.PersistSettings();
+            }
+            using (var reopened = new ChatReplies(() => true, directory, delegate { }, commands, learning))
+            {
+                reopened.BindSettings(bind);
+                return !reopened.enabled.Checked && !reopened.autoGame.Checked && reopened.autoSend.Checked &&
+                    reopened.useAi.Checked && reopened.learn.Checked && reopened.game.Text == "Rundlauf Test";
+            }
+        }
     }
 
     private async Task RefreshGame()

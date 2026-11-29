@@ -26,6 +26,12 @@ internal sealed class MusicQueue : UserControl
     private bool processingRemote;
     private readonly CheckBox autoPlay = new CheckBox { Text = "Musikwünsche lokal automatisch abspielen", AutoSize = true };
     private readonly List<FileInfo> library = new List<FileInfo>();
+    private readonly Action<bool> saved;
+    private readonly string directory;
+    private readonly string requestPath;
+    private readonly string sourcePath;
+    private readonly string volumePath;
+    private readonly NumericUpDown volume = new NumericUpDown { Maximum = 100, Value = 35, Width = 55, AccessibleName = "Musiklautstärke" };
     private readonly Dictionary<string, Choice> choices = new Dictionary<string, Choice>(StringComparer.OrdinalIgnoreCase);
     private readonly TextBox prompt = new TextBox { Dock = DockStyle.Bottom, ReadOnly = true, Multiline = true, Height = 26, AccessibleName = "Nachricht für den LIVE-Chat" };
     private readonly Timer reminders = new Timer { Interval = 900000 };
@@ -39,12 +45,16 @@ internal sealed class MusicQueue : UserControl
     internal MusicQueue(Func<bool> chatAvailable, string directory, Action<bool> saved, MusicCommands commands)
     {
         this.commands = commands;
+        this.directory = directory;
+        this.saved = saved;
+        requestPath = Path.Combine(directory, "music-wish-list.json");
+        sourcePath = Path.Combine(directory, "music-wish-source.txt");
+        volumePath = Path.Combine(directory, "music-volume.txt");
         collect.Text = commands.Wish + " aus LIVE-Chat übernehmen";
         commands.Changed += delegate { collect.Text = commands.Wish + " aus LIVE-Chat übernehmen"; ResetChoices(); };
         this.chatAvailable = chatAvailable;
         youtubeMusic = new YouTubeMusicControl(directory) { Dock = DockStyle.Fill };
         wishSource.Items.AddRange(new object[] { "Lokale Dateien", "Spotify", "YouTube Music" });
-        var sourcePath = Path.Combine(directory, "music-wish-source.txt");
         wishSource.SelectedIndex = 0;
         try
         {
@@ -79,8 +89,6 @@ internal sealed class MusicQueue : UserControl
         {
             if (queue.SelectedIndex >= 0) queue.Items.RemoveAt(queue.SelectedIndex);
         });
-        var volume = new NumericUpDown { Maximum = 100, Value = 35, Width = 55, AccessibleName = "Musiklautstärke" };
-        var volumePath = Path.Combine(directory, "music-volume.txt");
         try
         {
             int value;
@@ -89,6 +97,7 @@ internal sealed class MusicQueue : UserControl
         }
         catch (IOException error) { ErrorLog.Write("Musik", "Lautstärke konnte nicht geladen werden.", error); }
         catch (UnauthorizedAccessException error) { ErrorLog.Write("Musik", "Lautstärke konnte nicht geladen werden.", error); }
+        LoadRequests();
         tools.Controls.Add(new Label { Text = "Lautstärke %", AutoSize = true });
         tools.Controls.Add(volume);
         player.Volume = (double)volume.Value / 100;
@@ -168,6 +177,35 @@ internal sealed class MusicQueue : UserControl
     {
         bind("collect-music-requests", collect);
         bind("autoplay-music-requests", autoPlay);
+    }
+
+    internal void PersistSettings()
+    {
+        ChatReplies.Persist(Path.Combine(directory, "collect-music-requests.txt"), collect.Checked.ToString(), saved);
+        ChatReplies.Persist(Path.Combine(directory, "autoplay-music-requests.txt"), autoPlay.Checked.ToString(), saved);
+        ChatReplies.Persist(sourcePath, wishSource.SelectedItem as string ?? "Lokale Dateien", saved);
+        ChatReplies.Persist(volumePath, ((int)volume.Value).ToString(), saved);
+        PersistRequests();
+    }
+
+    private void LoadRequests()
+    {
+        try
+        {
+            if (!File.Exists(requestPath)) return;
+            var stored = new System.Web.Script.Serialization.JavaScriptSerializer().Deserialize<string[]>(File.ReadAllText(requestPath));
+            if (stored == null) throw new InvalidDataException();
+            foreach (var title in stored.Where(item => !string.IsNullOrWhiteSpace(item)).Select(item => item.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).Take(100))
+                requests.Items.Add(title);
+        }
+        catch (Exception error) { ErrorLog.Write("Musik", "Gespeicherte Musikwünsche konnten nicht geladen werden.", error); }
+    }
+
+    private void PersistRequests()
+    {
+        ChatReplies.Persist(requestPath,
+            new System.Web.Script.Serialization.JavaScriptSerializer().Serialize(requests.Items.Cast<string>().ToArray()),
+            saved);
     }
 
     internal async Task<bool> ConsiderRequest(string handle, string name, string message)
@@ -347,6 +385,7 @@ internal sealed class MusicQueue : UserControl
             return false;
         }
         var index = requests.Items.Add(title);
+        PersistRequests();
         if (WishAdded != null) WishAdded(title);
         if (manual)
         {
@@ -360,6 +399,7 @@ internal sealed class MusicQueue : UserControl
     {
         if (title == null) return false;
         requests.Items.Remove(title);
+        PersistRequests();
         return true;
     }
 
@@ -396,6 +436,37 @@ internal sealed class MusicQueue : UserControl
                 await music.ConsiderRequest("erste", "Anzeigename", "#Antwort 1") &&
                 music.choices.Count == 1 && music.queue.Items.Count == 2 &&
                 ReferenceEquals(music.queue.Items[0], second) && ReferenceEquals(music.queue.Items[1], first);
+        }
+    }
+
+    internal static bool VerifySettingsPersistence(string directory)
+    {
+        Action<string, CheckBox> bind = (name, field) =>
+        {
+            var path = Path.Combine(directory, name + ".txt");
+            bool value;
+            if (File.Exists(path) && bool.TryParse(File.ReadAllText(path), out value)) field.Checked = value;
+            field.CheckedChanged += delegate { ChatReplies.Persist(path, field.Checked.ToString(), delegate { }); };
+        };
+        using (var commands = new MusicCommands(directory, delegate { }))
+        {
+            using (var first = new MusicQueue(() => true, directory, delegate { }, commands))
+            {
+                first.BindSettings(bind);
+                first.collect.Checked = true;
+                first.autoPlay.Checked = true;
+                first.wishSource.SelectedItem = "YouTube Music";
+                first.volume.Value = 41;
+                first.AddWish("Einstellungstest", false);
+                first.PersistSettings();
+            }
+            using (var reopened = new MusicQueue(() => true, directory, delegate { }, commands))
+            {
+                reopened.BindSettings(bind);
+                return reopened.collect.Checked && reopened.autoPlay.Checked &&
+                    (string)reopened.wishSource.SelectedItem == "YouTube Music" && reopened.volume.Value == 41 &&
+                    reopened.requests.Items.Contains("Einstellungstest");
+            }
         }
     }
 

@@ -246,6 +246,16 @@ internal sealed class BotWindow : Form
         gifts.RoomDisconnected += stats.EventDisconnected;
         gifts.StreamEnded += stats.StreamEnded;
         gifts.GiftReceived += stats.RecordGift;
+        FormClosing += delegate
+        {
+            // Flush the current UI state too. Most controls save immediately, but
+            // this protects preferences when the app is closed during a busy session.
+            SavePreference(Path.Combine(data, "mute-live.txt"), muteLive.Checked.ToString());
+            SavePreference(Path.Combine(data, "live-monitor.txt"), monitor.Checked.ToString());
+            if (watchedRoom != null) SavePreference(Path.Combine(data, "watched-live.txt"), watchedRoom);
+            replies.PersistSettings();
+            music.PersistSettings();
+        };
         FormClosed += delegate { stats.End(); };
         browser.NavigationStarting += (sender, args) =>
         {
@@ -652,7 +662,8 @@ internal sealed class BotWindow : Form
                             LiveAddress("https://www.tiktok.com.example.org/@creator/live") == null &&
                             await LiveComments.VerifyReader(core) && VerifyErrorLog() && LiveComments.VerifyVoicePreferences(data) &&
                             VerifyHeaderActions() && VerifyLoginButton() && SpeechFilters.Verify(data) &&
-                            await MusicQueue.VerifyChoices(data) && MusicCommands.Verify(data) && ChatLearning.Verify(data) && LiveStats.Verify(data) &&
+                            await MusicQueue.VerifyChoices(data) && MusicQueue.VerifySettingsPersistence(data) &&
+                            ChatReplies.VerifySettingsPersistence(data) && MusicCommands.Verify(data) && ChatLearning.Verify(data) && LiveStats.Verify(data) &&
                             await ChatReplies.VerifyBundledModel() && SpamProtection.VerifyDetection())
                             ExitCode = 0;
                     }
@@ -901,18 +912,26 @@ internal sealed class BotWindow : Form
             if (result != "\"enter\"" && result != "\"clicked\"") recentBotReplies.Remove(ReplyFingerprint(reply));
             if (result == "\"enter\"" || result == "\"clicked\"")
             {
-                bool delivered = await ConfirmReplySent(core, target, reply);
-                if (!delivered && result == "\"enter\"")
+                var confirmation = await ConfirmReplySent(core, target, reply);
+                if (confirmation == "draft")
+                {
+                    // TikTok can leave the draft in the editor after a DOM click. Refocus
+                    // the exact editor first; CDP Enter otherwise may target the page body.
+                    if (await FocusReplyEditor(core, target, reply))
+                    {
+                        await PressReplyEnter(core, target);
+                        confirmation = await ConfirmReplySent(core, target, reply);
+                    }
+                }
+                if (confirmation == "draft")
                 {
                     var clicked = await ClickReplySendButton(core, target, reply);
-                    if (clicked == "\"clicked\"") delivered = await ConfirmReplySent(core, target, reply);
+                    if (clicked == "\"clicked\"") confirmation = await ConfirmReplySent(core, target, reply);
                 }
-                else if (!delivered && result == "\"clicked\"")
-                    delivered = await PressReplyEnter(core, target) && await ConfirmReplySent(core, target, reply);
-                if (!delivered)
+                if (confirmation != "sent" && confirmation != "cleared")
                 {
                     recentBotReplies.Remove(ReplyFingerprint(reply));
-                    ErrorLog.Write("Chatantworten", "TikTok hat die vorbereitete Nachricht weder im Chat bestätigt noch das Eingabefeld geleert (send-unconfirmed).");
+                    ErrorLog.Write("Chatantworten", "TikTok hat den Versand nicht bestätigt (send-unconfirmed, Status: " + confirmation + ", erster Versuch: " + result.Trim('"') + ").");
                     return fallback + "TikTok hat die Antwort nicht angenommen. Details stehen im Fehlerlog.";
                 }
                 result = "\"submitted\"";
@@ -950,7 +969,7 @@ internal sealed class BotWindow : Form
         finally { sendingReply = false; }
     }
 
-    private async System.Threading.Tasks.Task<bool> ConfirmReplySent(Microsoft.Web.WebView2.Core.CoreWebView2 core, string target, string reply)
+    private async System.Threading.Tasks.Task<string> ConfirmReplySent(Microsoft.Web.WebView2.Core.CoreWebView2 core, string target, string reply)
     {
         var json = new System.Web.Script.Serialization.JavaScriptSerializer();
         var script = @"(() => {
@@ -974,13 +993,42 @@ internal sealed class BotWindow : Form
         })()";
         for (var attempt = 0; attempt < 10; attempt++)
         {
-            if (IsDisposed || target != watchedRoom || !comments.ChatAvailable || !IsAllowedRoom(core.Source, target)) return false;
+            if (IsDisposed || target != watchedRoom || !comments.ChatAvailable || !IsAllowedRoom(core.Source, target)) return "room";
             var result = await core.ExecuteScriptAsync(script);
-            if (result == "\"sent\"" || result == "\"cleared\"") return true;
-            if (result == "\"changed\"" || result == "\"room\"") return false;
+            if (result == "\"sent\"") return "sent";
+            if (result == "\"cleared\"") return "cleared";
+            if (result == "\"changed\"" || result == "\"room\"") return result.Trim('"');
             await System.Threading.Tasks.Task.Delay(250);
         }
-        return false;
+        return "draft";
+    }
+
+    private async System.Threading.Tasks.Task<bool> FocusReplyEditor(Microsoft.Web.WebView2.Core.CoreWebView2 core, string target, string reply)
+    {
+        if (IsDisposed || target != watchedRoom || !comments.ChatAvailable || !IsAllowedRoom(core.Source, target)) return false;
+        var json = new System.Web.Script.Serialization.JavaScriptSerializer();
+        var script = @"(() => {
+            if ((location.origin + location.pathname.replace(/\/$/, '')).toLowerCase() !== " + json.Serialize(target.ToLowerInvariant()) + @") return 'room';
+            const root = document.querySelector('[data-e2e=live-chat-container], [data-e2e=chat-room]');
+            if (!root) return 'missing-chat';
+            const selector = '[data-e2e*=""chat"" i][contenteditable], [data-e2e*=""input"" i][contenteditable], [contenteditable=""true""], [contenteditable][role=""textbox""], [contenteditable][maxlength=""150""], [data-e2e*=""chat"" i] textarea, [data-e2e*=""input"" i] textarea, [data-e2e*=""chat"" i] input[type=""text""]';
+            const visible = node => node.getClientRects().length > 0 && getComputedStyle(node).visibility === 'visible';
+            let editors = Array.from(root.querySelectorAll(selector)).filter(node => (node.isContentEditable || node.matches('textarea, input[type=""text""]')) && visible(node));
+            if (!editors.length) editors = Array.from(document.querySelectorAll(selector + ', [role=""textbox""]'))
+                .filter(node => (node.isContentEditable || node.matches('textarea, input[type=""text""]')) && visible(node) && (node.closest('[data-e2e*=""chat"" i]') || node.matches('[aria-label*=""chat"" i], [placeholder*=""chat"" i], [data-placeholder*=""chat"" i]')));
+            if (editors.length !== 1) return 'ambiguous';
+            const editor = editors[0];
+            const normalize = text => (text || '').replace(/[\u200B\uFEFF]/g, '').replace(/\s+/g, ' ').trim();
+            const value = () => normalize('value' in editor ? editor.value : editor.innerText);
+            if (value() !== normalize(" + json.Serialize(reply) + @")) return 'changed';
+            editor.focus({ preventScroll: true });
+            if (editor.isContentEditable) {
+                const range = document.createRange(); range.selectNodeContents(editor); range.collapse(false);
+                const selection = window.getSelection(); selection.removeAllRanges(); selection.addRange(range);
+            } else editor.setSelectionRange(editor.value.length, editor.value.length);
+            return document.activeElement === editor ? 'focused' : 'focus-failed';
+        })()";
+        return await core.ExecuteScriptAsync(script) == "\"focused\"";
     }
 
     private async System.Threading.Tasks.Task<string> ClickReplySendButton(Microsoft.Web.WebView2.Core.CoreWebView2 core, string target, string reply)
