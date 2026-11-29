@@ -24,10 +24,41 @@ jobs:
         shell: pwsh
         env:
           VERSION_TAG: ${{ inputs.tag }}
+          WINDOWS_SIGNING_CERTIFICATE_BASE64: ${{ secrets.WINDOWS_SIGNING_CERTIFICATE_BASE64 }}
+          WINDOWS_SIGNING_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_SIGNING_CERTIFICATE_PASSWORD }}
         run: |
           if ($env:VERSION_TAG -cnotmatch '^windows-v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$') {
             throw 'Expected a Windows version tag.'
           }
+          if ([string]::IsNullOrWhiteSpace($env:WINDOWS_SIGNING_CERTIFICATE_BASE64) -or
+              [string]::IsNullOrWhiteSpace($env:WINDOWS_SIGNING_CERTIFICATE_PASSWORD)) {
+            throw 'A trusted code-signing certificate is required. Configure WINDOWS_SIGNING_CERTIFICATE_BASE64 and WINDOWS_SIGNING_CERTIFICATE_PASSWORD as GitHub Actions secrets.'
+          }
+          $sdkBin = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits/10/bin'
+          $signtool = Get-ChildItem -LiteralPath $sdkBin -Filter signtool.exe -Recurse -File |
+            Where-Object FullName -Match '[/\\]x64[/\\]signtool\.exe$' |
+            Sort-Object { [version]($_.Directory.Parent.Name) } -Descending |
+            Select-Object -First 1 -ExpandProperty FullName
+          if (!$signtool) { throw 'Windows SDK SignTool (x64) was not found.' }
+          $certificatePath = Join-Path $env:RUNNER_TEMP 'tiktok-bot-publisher.pfx'
+          try {
+            [IO.File]::WriteAllBytes($certificatePath, [Convert]::FromBase64String($env:WINDOWS_SIGNING_CERTIFICATE_BASE64))
+          } catch {
+            throw 'WINDOWS_SIGNING_CERTIFICATE_BASE64 is not valid base64.'
+          }
+          $publisherCertificate = [Security.Cryptography.X509Certificates.X509Certificate2]::new(
+            $certificatePath,
+            $env:WINDOWS_SIGNING_CERTIFICATE_PASSWORD,
+            [Security.Cryptography.X509Certificates.X509KeyStorageFlags]::EphemeralKeySet)
+          if (!$publisherCertificate.HasPrivateKey -or $publisherCertificate.NotAfter -le [DateTime]::UtcNow) {
+            throw 'The code-signing certificate is expired or has no private key.'
+          }
+          $codeSigningEku = $publisherCertificate.Extensions |
+            Where-Object { $_ -is [Security.Cryptography.X509Certificates.X509EnhancedKeyUsageExtension] } |
+            ForEach-Object EnhancedKeyUsages |
+            Where-Object { $_.Value -eq '1.3.6.1.5.5.7.3.3' }
+          if (!$codeSigningEku) { throw 'The certificate does not allow code signing.' }
+          $publisherThumbprint = $publisherCertificate.Thumbprint
           $version = $env:VERSION_TAG.Substring(9)
           $sdkVersion = '1.0.3595.46'
           $zipPath = Join-Path $env:RUNNER_TEMP 'webview2.zip'
@@ -101,6 +132,20 @@ jobs:
           $wpf = Join-Path (Split-Path $csc) 'WPF'
           & $csc /nologo /warnaserror /codepage:65001 /target:winexe /platform:x64 "/win32icon:$icon" "/out:$app\TikTok-Bot.exe" "/reference:$core" "/reference:$forms" "/reference:$wpf\System.Speech.dll" "/reference:$wpf\PresentationCore.dll" "/reference:$wpf\WindowsBase.dll" /reference:System.Net.Http.dll /reference:System.Web.Extensions.dll /reference:System.Security.dll $sources
           if ($LASTEXITCODE -ne 0) { throw 'Application compilation failed.' }
+          $signArguments = @('sign', '/fd', 'SHA256', '/f', $certificatePath, '/p', $env:WINDOWS_SIGNING_CERTIFICATE_PASSWORD, '/tr', 'http://timestamp.digicert.com', '/td', 'SHA256')
+          $unsignedPayload = Get-ChildItem -LiteralPath $app -Recurse -File |
+            Where-Object Extension -In @('.exe', '.dll', '.node')
+          foreach ($file in $unsignedPayload) {
+            $signature = Get-AuthenticodeSignature -LiteralPath $file.FullName
+            if ($signature.Status -eq 'Valid') { continue }
+            $argsForFile = @($signArguments)
+            if ($signature.Status -ne 'NotSigned') { $argsForFile += '/as' }
+            $argsForFile += $file.FullName
+            & $signtool @argsForFile
+            if ($LASTEXITCODE -ne 0) { throw "Code signing failed for $($file.Name)." }
+            $verified = Get-AuthenticodeSignature -LiteralPath $file.FullName
+            if ($verified.Status -ne 'Valid') { throw "Code signature verification failed for $($file.Name): $($verified.Status)." }
+          }
           $runtime = Join-Path (Resolve-Path windows/build) 'MicrosoftEdgeWebView2RuntimeInstallerX64.exe'
           Invoke-WebRequest 'https://go.microsoft.com/fwlink/?linkid=2124701' -OutFile $runtime
           $runtimeSignature = Get-AuthenticodeSignature -FilePath $runtime
@@ -108,8 +153,21 @@ jobs:
             throw 'WebView2 offline installer signature verification failed.'
           }
           $inno = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Inno Setup 6/ISCC.exe'
-          & $inno "/DAppVersion=$version" windows/installer.iss
+          $env:TIKTOKBOT_SIGNTOOL = $signtool
+          $env:TIKTOKBOT_SIGNING_CERTIFICATE = $certificatePath
+          $env:TIKTOKBOT_SIGNING_PASSWORD = $env:WINDOWS_SIGNING_CERTIFICATE_PASSWORD
+          $signingScript = (Resolve-Path windows/sign-file.ps1).Path
+          $pwsh = Join-Path $PSHOME 'pwsh.exe'
+          $innoSignTool = 'TikTokBot=$q{0}$q -NoProfile -NonInteractive -File $q{1}$q $f' -f $pwsh, $signingScript
+          & $inno "/DAppVersion=$version" "-s$innoSignTool" windows/installer.iss
           if ($LASTEXITCODE -ne 0) { throw 'Installer compilation failed.' }
+          $installer = (Resolve-Path windows/build/TikTok-Bot-Setup.exe).Path
+          $installerSignature = Get-AuthenticodeSignature -LiteralPath $installer
+          if ($installerSignature.Status -ne 'Valid' -or $installerSignature.SignerCertificate.Thumbprint -ne $publisherThumbprint) {
+            throw 'The setup signature is invalid or does not match the configured publisher certificate.'
+          }
+          $publisherCertificate.Dispose()
+          Remove-Item -LiteralPath $certificatePath -Force
 
           function Invoke-CheckedProcess($file, $arguments) {
             $process = Start-Process -FilePath $file -ArgumentList $arguments -WindowStyle Hidden -PassThru
@@ -119,7 +177,6 @@ jobs:
             }
             if ($process.ExitCode -ne 0) { throw "$file exited with code $($process.ExitCode)" }
           }
-          $installer = (Resolve-Path windows/build/TikTok-Bot-Setup.exe).Path
           $installed = Join-Path $env:RUNNER_TEMP 'TikTok-Bot-install-test'
           $shortcut = Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'TikTok-Bot.lnk'
           Invoke-CheckedProcess $installer ('/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR="{0}"' -f $installed)

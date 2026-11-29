@@ -22,3 +22,9 @@ Unter **Chatantworten** kannst du die mitgelieferte lokale KI aktivieren. Das Mo
 Der Reiter **Fehlerlog** zeigt lokale Fehler aus TikTok, Chatantworten, Audio, Spotify und Updates. Über **Protokoll kopieren** kannst du die Einträge zur Diagnose weitergeben. Die App protokolliert Fehlerbeschreibung, Zeitpunkt und Fehlercode. Chattexte, Zugangsdaten und vollständige Dateipfade werden dabei nicht aus Ausnahmen übernommen.
 
 GitHub Actions baut manuell anhand eines Tags `windows-vX.Y.Z`. Der Lauf prüft Setup, Update über eine bestehende Installation, App-Start, Desktop-Verknüpfung und lokale Sprachausgabe. Einzelheiten stehen im [Workflow](.github/workflows/windows.yml).
+
+### Code-Signierung des Windows-Setups
+
+Der Windows-Build erzeugt absichtlich kein Setup, solange kein öffentlich vertrauenswürdiges Code-Signierungszertifikat hinterlegt ist. Hinterlege im GitHub-Repository unter **Settings → Secrets and variables → Actions** die beiden Secrets `WINDOWS_SIGNING_CERTIFICATE_BASE64` (PFX-Datei als Base64) und `WINDOWS_SIGNING_CERTIFICATE_PASSWORD` (PFX-Passwort). Sende oder committe diese Werte niemals im Klartext. Der manuelle Build signiert damit nicht signierte EXE-, DLL- und Node-Binärdateien, Setup und Deinstaller, versieht die Signaturen mit einem Zeitstempel und prüft die Setup-Signatur vor dem Test und Artefakt-Upload.
+
+Codesignierung hilft Smart App Control, den Herausgeber zu bestätigen. SmartScreen kann bei neuen Dateien trotzdem zunächst eine Reputationswarnung zeigen, bis Microsoft genügend positive Download-Signale gesammelt hat. Die Signatur unterdrückt diese Warnung nicht künstlich.

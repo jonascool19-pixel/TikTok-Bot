@@ -13,6 +13,7 @@ SetupIconFile=TikTok-Bot.ico
 UninstallDisplayIcon={app}\TikTok-Bot.exe
 CloseApplications=yes
 RestartApplications=no
+SignedUninstaller=yes
 
 [Languages]
 Name: "german"; MessagesFile: "compiler:Languages\German.isl"
