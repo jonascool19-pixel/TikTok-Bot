@@ -7,7 +7,7 @@ on:
         required: true
         type: string
 permissions:
-  contents: read
+  contents: write
 jobs:
   installer:
     runs-on: windows-2025
@@ -263,3 +263,17 @@ jobs:
             windows/build/TikTok-Bot-Setup.exe.sha256
             windows/build/windows-update.json
           if-no-files-found: error
+      - name: Publish verified manual update
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag }}
+          name: TikTok-Bot ${{ inputs.tag }}
+          body: |
+            Geprüftes Windows-Update für TikTok-Bot.
+
+            Setup-Größe und SHA-256-Prüfsumme stehen in `windows-update.json` und `TikTok-Bot-Setup.exe.sha256`.
+          files: |
+            windows/build/TikTok-Bot-Setup.exe
+            windows/build/TikTok-Bot-Setup.exe.sha256
+            windows/build/windows-update.json
+          make_latest: true

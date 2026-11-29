@@ -23,7 +23,7 @@ Unter **Chatantworten** kannst du die mitgelieferte lokale KI aktivieren. Das Mo
 
 Der Reiter **Fehlerlog** zeigt lokale Fehler aus TikTok, Chatantworten, Audio, Spotify und Updates. Über **Protokoll kopieren** kannst du die Einträge zur Diagnose weitergeben. Die App protokolliert Fehlerbeschreibung, Zeitpunkt und Fehlercode. Chattexte, Zugangsdaten und vollständige Dateipfade werden dabei nicht aus Ausnahmen übernommen.
 
-GitHub Actions baut manuell anhand eines Tags `windows-vX.Y.Z`. Der Lauf prüft Setup, Update über eine bestehende Installation, App-Start, Desktop-Verknüpfung und lokale Sprachausgabe und stellt Setup, Prüfsumme und `windows-update.json` als Actions-Artefakt bereit. Für Updates im Bot müssen `TikTok-Bot-Setup.exe` und `windows-update.json` in einem GitHub-Release unter demselben Tag liegen. Einzelheiten stehen im [Workflow](.github/workflows/windows.yml).
+GitHub Actions baut manuell anhand eines Tags `windows-vX.Y.Z`. Der Lauf prüft Setup, Update über eine bestehende Installation, App-Start, Desktop-Verknüpfung und lokale Sprachausgabe. Nach erfolgreicher Prüfung veröffentlicht derselbe manuell gestartete Lauf das Setup, die Prüfsumme und `windows-update.json` als GitHub-Release und stellt sie zusätzlich als Actions-Artefakt bereit. Dadurch findet der Bot die Update-Datei unter dem neuesten Release. Einzelheiten stehen im [Workflow](.github/workflows/windows.yml).
 
 ### Code-Signierung des Windows-Setups
 
