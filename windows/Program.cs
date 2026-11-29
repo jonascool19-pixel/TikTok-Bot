@@ -393,7 +393,7 @@ internal sealed class BotWindow : Form
         designsTab.Controls.Add(designOptions);
         var helpTab = new TabPage("Anleitung");
         helpTab.Controls.Add(new BotHelp { Dock = DockStyle.Fill });
-        var speechTab = new TabPage("Vorlesesperren");
+        var speechTab = new TabPage("Wörter nicht vorlesen");
         var speechFilters = new SpeechFilters(data, ShowSettingsFeedback) { Dock = DockStyle.Fill };
         comments.ShouldReadComment = speechFilters.ShouldRead;
         speechTab.Controls.Add(speechFilters);

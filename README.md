@@ -11,6 +11,7 @@ Im Reiter **Updates** sucht die App nach veröffentlichten Windows-Versionen die
 ## Chat, Stimme und Musik
 
 - **Kommentare und Stimme** zeigt LIVE-Kommentare an und kann sie mit lokalen deutschen Stimmen vorlesen. Der eingebettete LIVE-Ton ist standardmäßig stumm.
+- Unter **Einstellungen → Wörter nicht vorlesen** kannst du Wörter oder Texte sperren. Eine Regel für `Hund` trifft auf das einzelne Wort zu, nicht auf `Hundert`. Du kannst Regeln hinzufügen, bearbeiten und löschen.
 - **Chatantworten** erstellt bei aktiviertem LIVE-Modus Antwortvorschläge. Das Modell entscheidet anhand des Kommentars, ob eine Antwort sinnvoll ist. Zum Ausprobieren kannst du auch eine Nachricht eingeben. Den Vorschlag sendest du im TikTok-Chat.
 - **Musik** nimmt auf Wunsch `#Musikwunsch Künstler – Titel` an und durchsucht die über **Dateien hinzufügen** geladene lokale Bibliothek. Ein eindeutiger Treffer landet in der Warteschlange. Bei mehreren Treffern kannst du die vorgeschlagene Chatnachricht kopieren. Der Zuschauer kann mit einer Zahl antworten, sofern TikTok den @Namen liefert. Bei eingeschalteter automatischer Wiedergabe startet ein Treffer, wenn gerade kein lokaler Titel läuft. Der Hinweistext für Musikwünsche steht zum Kopieren bereit.
 - Spotify-Suche und -Steuerung öffnen bzw. steuern Spotify Desktop separat.

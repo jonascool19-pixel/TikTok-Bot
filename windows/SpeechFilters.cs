@@ -7,7 +7,7 @@ using System.Windows.Forms;
 
 internal sealed class SpeechFilters : UserControl
 {
-    private readonly ListBox list = new ListBox { Dock = DockStyle.Fill, AccessibleName = "Gespeicherte Vorlesesperren", DisplayMember = "Label" };
+    private readonly ListBox list = new ListBox { Dock = DockStyle.Fill, AccessibleName = "Begriffe, die nicht vorgelesen werden", DisplayMember = "Label" };
     private readonly TextBox term = new TextBox { Width = 260, MaxLength = 150, AccessibleName = "Text der Vorlesesperre" };
     private readonly CheckBox prefix = new CheckBox { AutoSize = true, Text = "Nur am Nachrichtenanfang" };
     private readonly Label status = new Label { Dock = DockStyle.Bottom, Height = 28 };
@@ -26,7 +26,7 @@ internal sealed class SpeechFilters : UserControl
     {
         this.saved = saved;
         this.forReplies = forReplies;
-        titleText = forReplies ? "KI-Antwortfilter" : "Vorlesesperren";
+        titleText = forReplies ? "KI-Antwortfilter" : "Wörter nicht vorlesen";
         if (forReplies) rules.Clear();
         path = Path.Combine(directory, forReplies ? "reply-filters.json" : "speech-filters.json");
         list.AccessibleName = titleText;
@@ -48,9 +48,9 @@ internal sealed class SpeechFilters : UserControl
         }
 
         var title = new Label { Dock = DockStyle.Top, Height = 39, Text = titleText, Font = AppTheme.HeadingFont };
-        var help = new Label { Dock = DockStyle.Top, Height = 42, Text =
+        var help = new Label { Dock = DockStyle.Top, Height = 58, Text =
             forReplies ? "Treffer erhalten keine Chatantwort. Musikbefehle und typische Tippfehler werden bereits ausgefiltert. Gültige Musikbefehle funktionieren weiterhin." :
-            "Trifft eine Regel zu, bleibt die ganze Nachricht stumm. Chat und Musikwünsche werden weiterhin verarbeitet." };
+            "Füge Begriffe wie „Hund“ hinzu. Nachrichten mit diesem Wort werden nicht vorgelesen; „Hund“ sperrt nicht „Hundert“. Mit „Nur am Nachrichtenanfang“ gilt die Regel nur am Anfang. Regeln kannst du auswählen, ändern oder löschen." };
         var editor = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, Padding = new Padding(0, 5, 0, 8) };
         editor.Controls.AddRange(new Control[] { term, prefix });
         AddButton(editor, "Hinzufügen", () => SaveRule(false));
@@ -70,8 +70,29 @@ internal sealed class SpeechFilters : UserControl
     {
         var text = forReplies ? MusicCommands.Clean(message) : message.TrimStart();
         return !rules.Any(rule => rule.Prefix
-            ? text.StartsWith(rule.Text, StringComparison.OrdinalIgnoreCase)
-            : text.IndexOf(rule.Text, StringComparison.OrdinalIgnoreCase) >= 0);
+            ? MatchesPrefix(text, rule.Text)
+            : ContainsRule(text, rule.Text));
+    }
+
+    private static bool MatchesPrefix(string text, string rule)
+    {
+        if (!text.StartsWith(rule, StringComparison.OrdinalIgnoreCase)) return false;
+        return !IsSingleWord(rule) || text.Length == rule.Length ||
+            !System.Text.RegularExpressions.Regex.IsMatch(text.Substring(rule.Length, 1), @"[\p{L}\p{N}_]");
+    }
+
+    private static bool ContainsRule(string text, string rule)
+    {
+        if (IsSingleWord(rule))
+            return System.Text.RegularExpressions.Regex.IsMatch(text,
+                @"(?<![\p{L}\p{N}_])" + System.Text.RegularExpressions.Regex.Escape(rule) + @"(?![\p{L}\p{N}_])",
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+        return text.IndexOf(rule, StringComparison.OrdinalIgnoreCase) >= 0;
+    }
+
+    private static bool IsSingleWord(string text)
+    {
+        return System.Text.RegularExpressions.Regex.IsMatch(text, @"\A[\p{L}\p{N}_]+\z");
     }
 
     private void SaveRule(bool replace)
@@ -135,6 +156,9 @@ internal sealed class SpeechFilters : UserControl
         {
             if (current.ShouldRead("#Antwort 2") || current.ShouldRead("@Mello | #ANTWORT 1 = Lied A") ||
                 current.ShouldRead("  #Musikwunsch Artist – Titel") || !current.ShouldRead("Moin")) return false;
+            current.term.Text = "Hund";
+            current.SaveRule(false);
+            if (current.ShouldRead("Ein Hund läuft vorbei") || current.ShouldRead("HUND!") || !current.ShouldRead("Hundert")) return false;
             current.term.Text = "Testwort";
             current.SaveRule(false);
             if (current.ShouldRead("Ein Testwort im Text")) return false;
@@ -145,7 +169,7 @@ internal sealed class SpeechFilters : UserControl
         using (var reopened = new SpeechFilters(directory, delegate { }))
         {
             if (reopened.ShouldRead("Anderes Wort am Anfang") || !reopened.ShouldRead("Ein Anderes Wort im Text") ||
-                !reopened.ShouldRead("Testwort")) return false;
+                !reopened.ShouldRead("Testwort") || reopened.ShouldRead("Ein Hund läuft") || !reopened.ShouldRead("Hundert")) return false;
             while (reopened.list.Items.Count > 0)
             {
                 reopened.list.SelectedIndex = 0;
