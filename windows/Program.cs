@@ -847,12 +847,17 @@ internal sealed class BotWindow : Form
                 if ((location.origin + location.pathname.replace(/\/$/, '')).toLowerCase() !== " + json.Serialize(target.ToLowerInvariant()) + @") return 'room';
                 const root = document.querySelector('[data-e2e=live-chat-container], [data-e2e=chat-room]');
                 if (!root) return 'missing-chat';
-                const editorSelector = '[data-e2e=chat-input][contenteditable], [data-e2e=chat-input] [contenteditable], ' +
-                    '[contenteditable][role=textbox], [contenteditable][maxlength=""150""]';
+                const editorSelector = '[data-e2e*=""chat"" i][contenteditable], [data-e2e*=""input"" i][contenteditable], ' +
+                    '[contenteditable=""true""], [contenteditable][role=""textbox""], [contenteditable][maxlength=""150""], ' +
+                    '[data-e2e*=""chat"" i] textarea, [data-e2e*=""input"" i] textarea, [data-e2e*=""chat"" i] input[type=""text""]';
                 const sendSelector = '[data-e2e*=""send"" i], [aria-label*=""send"" i], [aria-label*=""senden"" i], ' +
                     '[title*=""send"" i], [title*=""senden"" i], button[type=""submit""]';
                 const visible = node => node.getClientRects().length > 0 && getComputedStyle(node).visibility === 'visible';
-                const editors = Array.from(root.querySelectorAll(editorSelector)).filter(e => e.isContentEditable && visible(e));
+                const isEditor = e => e.isContentEditable || e.matches('textarea, input[type=""text""]');
+                const editorText = e => (('value' in e ? e.value : e.innerText) || '').replace(/[\u200B\uFEFF]/g, '');
+                let editors = Array.from(root.querySelectorAll(editorSelector)).filter(e => isEditor(e) && visible(e));
+                if (!editors.length) editors = Array.from(document.querySelectorAll(editorSelector + ', [role=""textbox""]'))
+                    .filter(e => isEditor(e) && visible(e) && (e.matches('[data-e2e*=""chat"" i], [data-e2e*=""input"" i], [aria-label*=""chat"" i], [aria-label*=""comment"" i], [placeholder*=""chat"" i], [placeholder*=""comment"" i], [data-placeholder*=""chat"" i], [data-placeholder*=""comment"" i]') || e.closest('[data-e2e*=""chat"" i]')));
                 if (editors.length > 1) return 'ambiguous';
                 if (!editors.length) return 'missing-editor';
                 let editor = editors[0];
@@ -871,15 +876,22 @@ internal sealed class BotWindow : Form
                     return null;
                 };
 
-                if ((editor.innerText || '').replace(/[\u200B\uFEFF]/g, '').trim()) return 'draft';
+                if (editorText(editor).trim()) return 'draft';
                 editor.focus({ preventScroll: true });
                 let reply = " + json.Serialize(reply) + @";
                 if (reply.includes('\n') && editor.getAttribute('aria-multiline') === 'false') reply = reply.replace(/\n/g, ' ');
                 if (document.activeElement !== editor) return 'focus';
                 const normalize = text => text.replace(/\s+/g, ' ').trim();
-                if (!document.execCommand('insertText', false, reply) || normalize(editor.innerText || '') !== normalize(reply)) return 'insert';
+                if (editor.isContentEditable) {
+                    if (!document.execCommand('insertText', false, reply)) return 'insert';
+                } else {
+                    const prototype = editor.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+                    Object.getOwnPropertyDescriptor(prototype, 'value').set.call(editor, reply);
+                    editor.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: reply }));
+                }
+                if (normalize(editorText(editor)) !== normalize(reply)) return 'insert';
                 editor = document.activeElement;
-                if (!editor || !editor.isContentEditable || normalize(editor.innerText || '') !== normalize(reply)) return 'insert';
+                if (!editor || !isEditor(editor) || normalize(editorText(editor)) !== normalize(reply)) return 'insert';
                 const send = findSend(editor);
                 if (!send) return 'enter';
                 if (send.disabled || send.getAttribute('aria-disabled') === 'true') return 'disabled';
@@ -949,10 +961,14 @@ internal sealed class BotWindow : Form
             const expected = normalize(" + json.Serialize(reply) + @");
             const rows = Array.from(root.querySelectorAll('[data-e2e=chat-message]'));
             if (rows.some(row => normalize(row.innerText).endsWith(expected))) return 'sent';
-            const editors = Array.from(root.querySelectorAll('[data-e2e=chat-input][contenteditable], [data-e2e=chat-input] [contenteditable], [contenteditable][role=textbox], [contenteditable][maxlength=""150""]'))
-                .filter(node => node.isContentEditable && node.getClientRects().length > 0 && getComputedStyle(node).visibility === 'visible');
+            const editorSelector = '[data-e2e*=""chat"" i][contenteditable], [data-e2e*=""input"" i][contenteditable], [contenteditable=""true""], [contenteditable][role=""textbox""], [contenteditable][maxlength=""150""], [data-e2e*=""chat"" i] textarea, [data-e2e*=""input"" i] textarea, [data-e2e*=""chat"" i] input[type=""text""]';
+            let editors = Array.from(root.querySelectorAll(editorSelector))
+                .filter(node => (node.isContentEditable || node.matches('textarea, input[type=""text""]')) && node.getClientRects().length > 0 && getComputedStyle(node).visibility === 'visible');
+            if (!editors.length) editors = Array.from(document.querySelectorAll(editorSelector + ', [role=""textbox""]'))
+                .filter(node => (node.isContentEditable || node.matches('textarea, input[type=""text""]')) && node.getClientRects().length > 0 && getComputedStyle(node).visibility === 'visible' &&
+                    (node.matches('[data-e2e*=""chat"" i], [data-e2e*=""input"" i], [aria-label*=""chat"" i], [aria-label*=""comment"" i], [placeholder*=""chat"" i], [placeholder*=""comment"" i], [data-placeholder*=""chat"" i], [data-placeholder*=""comment"" i]') || node.closest('[data-e2e*=""chat"" i]')));
             if (editors.length !== 1) return 'waiting';
-            const current = normalize(editors[0].innerText);
+            const current = normalize('value' in editors[0] ? editors[0].value : editors[0].innerText);
             if (!current) return 'cleared';
             return current === expected ? 'draft' : 'changed';
         })()";
@@ -975,12 +991,16 @@ internal sealed class BotWindow : Form
             const root = document.querySelector('[data-e2e=live-chat-container], [data-e2e=chat-room]');
             if (!root) return 'missing-chat';
             const visible = node => node.getClientRects().length > 0 && getComputedStyle(node).visibility === 'visible';
-            const editors = Array.from(root.querySelectorAll('[data-e2e=chat-input][contenteditable], [data-e2e=chat-input] [contenteditable], [contenteditable][role=textbox], [contenteditable][maxlength=""150""]'))
-                .filter(node => node.isContentEditable && visible(node));
+            const editorSelector = '[data-e2e*=""chat"" i][contenteditable], [data-e2e*=""input"" i][contenteditable], [contenteditable=""true""], [contenteditable][role=""textbox""], [contenteditable][maxlength=""150""], [data-e2e*=""chat"" i] textarea, [data-e2e*=""input"" i] textarea, [data-e2e*=""chat"" i] input[type=""text""]';
+            let editors = Array.from(root.querySelectorAll(editorSelector))
+                .filter(node => (node.isContentEditable || node.matches('textarea, input[type=""text""]')) && visible(node));
+            if (!editors.length) editors = Array.from(document.querySelectorAll(editorSelector + ', [role=""textbox""]'))
+                .filter(node => (node.isContentEditable || node.matches('textarea, input[type=""text""]')) && visible(node) &&
+                    (node.matches('[data-e2e*=""chat"" i], [data-e2e*=""input"" i], [aria-label*=""chat"" i], [aria-label*=""comment"" i], [placeholder*=""chat"" i], [placeholder*=""comment"" i], [data-placeholder*=""chat"" i], [data-placeholder*=""comment"" i]') || node.closest('[data-e2e*=""chat"" i]')));
             if (editors.length !== 1) return 'missing-editor';
             const editor = editors[0];
             const normalize = text => (text || '').replace(/[\u200B\uFEFF]/g, '').replace(/\s+/g, ' ').trim();
-            if (normalize(editor.innerText) !== normalize(" + json.Serialize(reply) + @")) return 'draft-changed';
+            if (normalize('value' in editor ? editor.value : editor.innerText) !== normalize(" + json.Serialize(reply) + @")) return 'draft-changed';
             const selector = '[data-e2e*=""send"" i], [aria-label*=""send"" i], [aria-label*=""senden"" i], [title*=""send"" i], [title*=""senden"" i], button[type=""submit""]';
             const scopes = [];
             const form = editor.closest('form');

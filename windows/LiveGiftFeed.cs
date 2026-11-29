@@ -101,10 +101,10 @@ internal sealed class LiveGiftFeed : IDisposable
                 if (StreamEnded != null) StreamEnded();
                 break;
             case "offline": break;
-            case "disconnected": ErrorLog.Write("Geschenke", "TikTok-LIVE-Geschenkempfang getrennt."); break;
-            case "catalog-error": ErrorLog.Write("Geschenke", "Geschenkkatalog konnte nicht geladen werden."); break;
+            case "catalog-error": ErrorLog.Write("Geschenke", "Geschenkkatalog konnte nicht geladen werden." + Detail(message.detail)); break;
             case "timeout":
-            case "error": ErrorLog.Write("Geschenke", "TikTok-LIVE-Ereignisverbindung fehlgeschlagen. Verbindung wird erneut versucht."); break;
+            case "error": ErrorLog.Write("Geschenke", "TikTok-LIVE-Ereignisverbindung fehlgeschlagen. Verbindung wird erneut versucht." + Detail(message.detail)); break;
+            case "disconnected": ErrorLog.Write("Geschenke", "TikTok-LIVE-Ereignisverbindung getrennt. Verbindung wird erneut versucht." + Detail(message.detail)); break;
             case "audience":
                 if (AudienceChanged != null) AudienceChanged(message.count, message.total);
                 break;
@@ -119,6 +119,13 @@ internal sealed class LiveGiftFeed : IDisposable
                 }
                 break;
         }
+    }
+
+    private static string Detail(string detail)
+    {
+        if (string.IsNullOrWhiteSpace(detail)) return string.Empty;
+        var safe = Regex.Replace(detail, @"https?://\S+", "[URL]");
+        return " Ursache: " + safe.Substring(0, Math.Min(120, safe.Length));
     }
 
     private void Stop()
@@ -149,5 +156,6 @@ internal sealed class LiveGiftFeed : IDisposable
         public int? total { get; set; }
         public int? started { get; set; }
         public string roomId { get; set; }
+        public string detail { get; set; }
     }
 }

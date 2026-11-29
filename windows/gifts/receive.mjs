@@ -3,6 +3,11 @@ import { TikTokLiveConnection, WebcastEvent, ControlEvent } from 'tiktok-live-co
 const emit = message => process.stdout.write(JSON.stringify(message) + '\n');
 const clean = value => typeof value === 'string' ? value.replace(/[\x00-\x1f\x7f]/g, ' ').trim().slice(0, 80) : '';
 const nonzero = value => value && String(value) !== '0' ? String(value) : '';
+const errorInfo = error => {
+    const name = clean(error?.name || error?.constructor?.name || 'Error');
+    const code = clean(String(error?.statusCode || error?.code || error?.response?.statusCode || ''));
+    return [name, code && `code=${code}`].filter(Boolean).join(' ').slice(0, 100);
+};
 
 export function parseGift(event, roomId, seen, catalog = new Map()) {
     if (nonzero(event.common?.roomId) && String(event.common.roomId) !== String(roomId)) return null;
@@ -58,10 +63,10 @@ async function run(handle) {
     let lastAudience = 0;
     let checkingAudience = false;
     const timeout = setTimeout(() => { finish('timeout'); }, 40000);
-    const finish = kind => {
+    const finish = (kind, error) => {
         connected = false;
         clearInterval(audienceTimer);
-        process.stdout.write(JSON.stringify({ kind }) + '\n', () => process.exit(kind === 'error' ? 1 : 0));
+        process.stdout.write(JSON.stringify({ kind, detail: error ? errorInfo(error) : undefined }) + '\n', () => process.exit(kind === 'error' ? 1 : 0));
     };
     const publishAudience = audience => {
         if (!audience || !connected) return;
@@ -71,10 +76,10 @@ async function run(handle) {
     let reportedError = false;
     process.stdin.resume();
     process.stdin.on('end', () => process.exit());
-    connection.on(ControlEvent.ERROR, () => {
-        if (connected && !reportedError) { reportedError = true; emit({ kind: 'error' }); }
+    connection.on(ControlEvent.ERROR, error => {
+        if (connected && !reportedError) { reportedError = true; emit({ kind: 'error', detail: errorInfo(error) }); }
     });
-    connection.on(ControlEvent.DISCONNECTED, () => { if (connected) finish('disconnected'); });
+    connection.on(ControlEvent.DISCONNECTED, error => { if (connected) finish('disconnected', error); });
     connection.on(WebcastEvent.STREAM_END, () => { if (connected) finish('ended'); });
     connection.on(WebcastEvent.ROOM_USER, event => {
         if (!connected) return;
@@ -106,9 +111,9 @@ async function run(handle) {
         connection.fetchAvailableGifts().then(gifts => {
             if (Array.isArray(gifts))
                 for (const gift of gifts) catalog.set(String(gift.id), gift);
-        }).catch(() => emit({ kind: 'catalog-error' }));
+        }).catch(error => emit({ kind: 'catalog-error', detail: errorInfo(error) }));
     } catch (error) {
-        finish(error?.name === 'UserOfflineError' || error?.constructor?.name === 'UserOfflineError' ? 'offline' : 'error');
+        finish(error?.name === 'UserOfflineError' || error?.constructor?.name === 'UserOfflineError' ? 'offline' : 'error', error);
         process.exitCode = 1;
     } finally {
         clearTimeout(timeout);
