@@ -1,4 +1,7 @@
 #define ProductName "TikTok-Bot"
+#ifndef SignedUninstaller
+  #define SignedUninstaller "no"
+#endif
 [Setup]
 AppId=TikTokBot.Windows
 AppName={#ProductName}
@@ -13,7 +16,7 @@ SetupIconFile=TikTok-Bot.ico
 UninstallDisplayIcon={app}\TikTok-Bot.exe
 CloseApplications=yes
 RestartApplications=no
-SignedUninstaller=yes
+SignedUninstaller={#SignedUninstaller}
 
 [Languages]
 Name: "german"; MessagesFile: "compiler:Languages\German.isl"
