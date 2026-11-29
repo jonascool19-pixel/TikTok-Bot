@@ -134,7 +134,7 @@ jobs:
           'German Multilingual LibriSpeech by Vineel Pratap, Qiantong Xu, Anuroop Sriram, Gabriel Synnaeve and Ronan Collobert. https://www.openslr.org/94/ · CC BY 4.0 https://creativecommons.org/licenses/by/4.0/ · Piper model trained from this dataset and redistributed unchanged.' |
             Set-Content -Encoding utf8 "$piper/Multilingual-LibriSpeech-ATTRIBUTION.txt"
           $csc = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
-          $sources = @(Get-ChildItem -LiteralPath windows -Filter '*.cs' -File | Select-Object -ExpandProperty FullName)
+          $sources = @(Get-ChildItem -LiteralPath windows -Filter '*.cs' -File | Where-Object Name -NE 'PatchApplier.cs' | Select-Object -ExpandProperty FullName)
           $versionSource = Join-Path $env:RUNNER_TEMP 'TikTokBot-Version.cs'
           '[assembly: System.Reflection.AssemblyVersion("{0}.0")]' -f $version | Set-Content -LiteralPath $versionSource
           $sources += $versionSource
@@ -142,6 +142,8 @@ jobs:
           $wpf = Join-Path (Split-Path $csc) 'WPF'
           & $csc /nologo /warnaserror /codepage:65001 /target:winexe /platform:x64 "/win32icon:$icon" "/out:$app\TikTok-Bot.exe" "/reference:$core" "/reference:$forms" "/reference:$wpf\System.Speech.dll" "/reference:$wpf\PresentationCore.dll" "/reference:$wpf\WindowsBase.dll" /reference:System.Net.Http.dll /reference:System.Web.Extensions.dll /reference:System.Security.dll $sources
           if ($LASTEXITCODE -ne 0) { throw 'Application compilation failed.' }
+          & $csc /nologo /warnaserror /codepage:65001 /target:winexe /platform:x64 "/out:$app\TikTok-Bot-Updater.exe" /reference:System.IO.Compression.dll /reference:System.IO.Compression.FileSystem.dll /reference:System.Web.Extensions.dll (Resolve-Path windows/PatchApplier.cs).Path
+          if ($LASTEXITCODE -ne 0) { throw 'Update helper compilation failed.' }
           if ($signingEnabled) {
             $signArguments = @('sign', '/fd', 'SHA256', '/f', $certificatePath, '/p', $env:WINDOWS_SIGNING_CERTIFICATE_PASSWORD, '/tr', 'http://timestamp.digicert.com', '/td', 'SHA256')
             $unsignedPayload = Get-ChildItem -LiteralPath $app -Recurse -File |
@@ -253,8 +255,63 @@ jobs:
           "$( (Get-FileHash -Algorithm SHA256 $installer).Hash.ToLowerInvariant() )  TikTok-Bot-Setup.exe" |
             Set-Content -Encoding ascii windows/build/TikTok-Bot-Setup.exe.sha256
           $digest = (Get-FileHash -LiteralPath $installer).Hash.ToLowerInvariant()
-          @{version=$version; size=(Get-Item -LiteralPath $installer).Length; digest="sha256:$digest"} |
-            ConvertTo-Json -Compress | Set-Content -Encoding ascii windows/build/windows-update.json
+          $patchSource = Join-Path $env:RUNNER_TEMP 'latest-windows-update.json'
+          Invoke-WebRequest 'https://github.com/jonascool19-pixel/TikTok-Bot/releases/latest/download/windows-update.json' -OutFile $patchSource
+          $previous = Get-Content -Raw -LiteralPath $patchSource | ConvertFrom-Json -AsHashtable
+          if (!$previous.version -or [version]$previous.version -ge [version]$version) { throw 'The previous published version is missing or not older than this build.' }
+          $previousState = $null
+          try {
+            $stateSource = Join-Path $env:RUNNER_TEMP 'latest-windows-file-state.json'
+            Invoke-WebRequest 'https://github.com/jonascool19-pixel/TikTok-Bot/releases/latest/download/windows-file-state.json' -OutFile $stateSource
+            $previousState = Get-Content -Raw -LiteralPath $stateSource | ConvertFrom-Json -AsHashtable
+            if ($previousState.version -ne $previous.version) { $previousState = $null }
+          } catch { Write-Host 'Previous release has no compatible file-state manifest; using full compatibility update.' }
+          $currentState = [ordered]@{}
+          $mutableFiles = @((Join-Path $app 'TikTok-Bot.exe'), (Join-Path $app 'SpotifyControl.ps1'), (Join-Path $app 'youtube-music-player.mjs'))
+          $stateFiles = @($mutableFiles + (Join-Path $app 'TikTok-Bot-Updater.exe'))
+          $giftRoot = Join-Path $app 'gifts'
+          $giftFiles = @(Get-ChildItem -LiteralPath $giftRoot -File -Recurse | Select-Object -ExpandProperty FullName)
+          $mutableFiles += $giftFiles
+          $stateFiles += $giftFiles
+          foreach ($path in $stateFiles) {
+            $relative = $path.Substring($app.Length + 1).Replace('\', '/')
+            $fileDigest = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+            $currentState[$relative] = @{size=(Get-Item -LiteralPath $path).Length; digest="sha256:$fileDigest"}
+          }
+          $changed = @()
+          foreach ($relative in $currentState.Keys) {
+            $old = if ($previousState.files) { $previousState.files[$relative] } else { $null }
+            if (!$old -or $old.digest -ne $currentState[$relative].digest -or $old.size -ne $currentState[$relative].size) { $changed += $relative }
+          }
+          $updaterChanged = $changed -contains 'TikTok-Bot-Updater.exe'
+          $changed = @($changed | Where-Object { $_ -ne 'TikTok-Bot-Updater.exe' })
+          $removed = @()
+          if ($previousState.files) { $removed = @($previousState.files.Keys | Where-Object { !$currentState.Contains($_) }) }
+          $patchFile = Join-Path $env:RUNNER_TEMP 'TikTok-Bot-Patch.zip'
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $archive = [System.IO.Compression.ZipFile]::Open($patchFile, [System.IO.Compression.ZipArchiveMode]::Create)
+          try {
+            foreach ($relative in $changed) {
+              $entry = $archive.CreateEntry($relative, [System.IO.Compression.CompressionLevel]::Optimal)
+              $source = [IO.File]::OpenRead((Join-Path $app $relative.Replace('/', '\')))
+              try { $target = $entry.Open(); try { $source.CopyTo($target) } finally { $target.Dispose() } } finally { $source.Dispose() }
+            }
+            $patchFiles = @($changed | ForEach-Object { @{path=$_; size=$currentState[$_].size; digest=$currentState[$_].digest} })
+            $patchManifest = @{files=$patchFiles; deleted=$removed}
+            $patchEntry = $archive.CreateEntry('.patch-manifest.json', [System.IO.Compression.CompressionLevel]::Optimal)
+            $patchStream = $patchEntry.Open()
+            try { $json = [Text.UTF8Encoding]::new($false).GetBytes(($patchManifest | ConvertTo-Json -Depth 20 -Compress)); $patchStream.Write($json, 0, $json.Length) } finally { $patchStream.Dispose() }
+          } finally { $archive.Dispose() }
+          $patchDigest = (Get-FileHash -LiteralPath $patchFile -Algorithm SHA256).Hash.ToLowerInvariant()
+          $update = [ordered]@{
+            version=$version
+            size=(Get-Item -LiteralPath $installer).Length
+            digest="sha256:$digest"
+            patch=@{fromVersion=$(if ($updaterChanged) { '0.0.0' } else { $previous.version }); size=(Get-Item -LiteralPath $patchFile).Length; digest="sha256:$patchDigest"}
+          }
+          $update | ConvertTo-Json -Depth 20 -Compress | Set-Content -Encoding ascii windows/build/windows-update.json
+          @{version=$version; files=$currentState} | ConvertTo-Json -Depth 20 -Compress | Set-Content -Encoding ascii windows/build/windows-file-state.json
+          Copy-Item -LiteralPath $patchFile -Destination windows/build/TikTok-Bot-Patch.zip
       - uses: actions/upload-artifact@v4
         with:
           name: TikTok-Bot-win-x64
@@ -262,6 +319,8 @@ jobs:
             windows/build/TikTok-Bot-Setup.exe
             windows/build/TikTok-Bot-Setup.exe.sha256
             windows/build/windows-update.json
+            windows/build/windows-file-state.json
+            windows/build/TikTok-Bot-Patch.zip
           if-no-files-found: error
       - name: Publish verified manual update
         uses: softprops/action-gh-release@v2
@@ -276,4 +335,6 @@ jobs:
             windows/build/TikTok-Bot-Setup.exe
             windows/build/TikTok-Bot-Setup.exe.sha256
             windows/build/windows-update.json
+            windows/build/windows-file-state.json
+            windows/build/TikTok-Bot-Patch.zip
           make_latest: true

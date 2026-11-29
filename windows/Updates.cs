@@ -50,12 +50,13 @@ internal sealed class Updates : UserControl
             using (var response = await Client.GetAsync("https://github.com/" + Repo + "/releases/latest/download/windows-update.json", timeout.Token))
             {
                 response.EnsureSuccessStatusCode();
-                release = new JavaScriptSerializer { MaxJsonLength = 8192 }.Deserialize<Asset>(await response.Content.ReadAsStringAsync());
+                release = new JavaScriptSerializer { MaxJsonLength = 1024 * 1024 }.Deserialize<Asset>(await response.Content.ReadAsStringAsync());
             }
             var latest = ValidateRelease(release);
             if (latest > current) available = release;
             status.Text = available == null ? "Kein neueres Windows-Update veröffentlicht. Installiert: " + current.ToString(3)
-                : "Windows-Update " + latest.ToString(3) + " verfügbar.";
+                : "Windows-Update " + latest.ToString(3) + (available.patch != null && available.patch.fromVersion == current.ToString(3) && available.patch.size < available.size
+                    ? " verfügbar · kleines Datei-Update." : " verfügbar · vollständiges Setup erforderlich.");
             install.Enabled = available != null;
             if (available != null && latest != notified)
             {
@@ -74,6 +75,82 @@ internal sealed class Updates : UserControl
     {
         var asset = available;
         if (asset == null) return;
+        if (asset.patch != null && asset.patch.fromVersion == current.ToString(3) && asset.patch.size < asset.size)
+        {
+            await InstallPatch(asset.patch);
+            return;
+        }
+        await InstallFull(asset);
+    }
+
+    private async Task InstallPatch(PatchAsset patch)
+    {
+        check.Enabled = install.Enabled = false;
+        status.Text = "Kleines Datei-Update wird vorbereitet …";
+        progress.Style = ProgressBarStyle.Marquee;
+        progress.Visible = true;
+        var processId = Process.GetCurrentProcess().Id;
+        var file = Path.Combine(Path.GetTempPath(), "TikTokBot-Patch-" + processId + ".zip");
+        var helperStarted = false;
+        try
+        {
+            using (var timeout = new System.Threading.CancellationTokenSource(TimeSpan.FromMinutes(10)))
+            using (var response = await Client.GetAsync(patch.browser_download_url, HttpCompletionOption.ResponseHeadersRead, timeout.Token))
+            {
+                response.EnsureSuccessStatusCode();
+                var total = patch.size;
+                progress.Style = ProgressBarStyle.Continuous;
+                progress.Value = 0;
+                long received = 0;
+                var buffer = new byte[64 * 1024];
+                using (var input = await response.Content.ReadAsStreamAsync())
+                using (var output = File.Create(file))
+                {
+                    int read;
+                    while ((read = await input.ReadAsync(buffer, 0, buffer.Length, timeout.Token)) != 0)
+                    {
+                        received += read;
+                        if (received > total) throw new InvalidDataException();
+                        await output.WriteAsync(buffer, 0, read, timeout.Token);
+                        progress.Value = (int)Math.Min(100, received * 100.0 / total);
+                        status.Text = "Datei-Update: " + progress.Value + " %";
+                    }
+                }
+                if (received != total) throw new InvalidDataException();
+            }
+            status.Text = "Datei-Update: 100 % · Prüfsumme wird geprüft …";
+            var digest = await Task.Run(() => HashFile(file));
+            if (!digest.Equals(patch.digest, StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException();
+            var helper = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "TikTok-Bot-Updater.exe");
+            if (!File.Exists(helper)) throw new FileNotFoundException("Update-Helfer fehlt; vollständiges Setup wird benötigt.", helper);
+            var process = Process.Start(new ProcessStartInfo(helper, "--apply-patch " + processId) { UseShellExecute = true });
+            if (process == null) throw new InvalidOperationException("Update-Helfer konnte nicht gestartet werden.");
+            helperStarted = true;
+            FindForm().Close();
+        }
+        catch (HttpRequestException error) { ReportError("Das kleine Datei-Update konnte nicht geladen werden.", error); }
+        catch (OperationCanceledException error) { ReportError("Der Download des Datei-Updates hat zu lange gedauert.", error); }
+        catch (InvalidDataException error) { ReportError("Das Datei-Update ist unvollständig oder die Prüfsumme stimmt nicht.", error); }
+        catch (IOException error) { ReportError("Das Datei-Update konnte nicht gespeichert werden.", error); }
+        catch (UnauthorizedAccessException error) { ReportError("Das Datei-Update konnte nicht gespeichert werden.", error); }
+        catch (System.ComponentModel.Win32Exception error) { ReportError("Der Update-Helfer konnte nicht gestartet werden.", error); }
+        catch (InvalidOperationException error) { ReportError("Der Update-Helfer konnte nicht gestartet werden.", error); }
+        finally
+        {
+            if (!helperStarted) try { if (File.Exists(file)) File.Delete(file); } catch (IOException error) { ErrorLog.Write("Updates", "Temporäres Datei-Update konnte nicht entfernt werden.", error); }
+            if (!IsDisposed) { progress.Visible = false; check.Enabled = true; install.Enabled = available != null; }
+        }
+    }
+
+    private static string HashFile(string file)
+    {
+        using (var sha = SHA256.Create())
+        using (var input = File.OpenRead(file))
+            return "sha256:" + BitConverter.ToString(sha.ComputeHash(input)).Replace("-", "");
+    }
+
+    private async Task InstallFull(Asset asset)
+    {
         check.Enabled = install.Enabled = false;
         status.Text = "Download wird vorbereitet …";
         progress.Style = ProgressBarStyle.Marquee;
@@ -188,12 +265,30 @@ internal sealed class Updates : UserControl
             !System.Text.RegularExpressions.Regex.IsMatch(release.digest, @"\Asha256:[a-fA-F0-9]{64}\z"))
             throw new InvalidOperationException("Ungültige Angaben in windows-update.json.");
         release.browser_download_url = "https://github.com/" + Repo + "/releases/download/windows-v" + version.ToString(3) + "/TikTok-Bot-Setup.exe";
+        if (release.patch != null)
+        {
+            Version from;
+            if (!System.Text.RegularExpressions.Regex.IsMatch(release.patch.fromVersion ?? "", @"\A\d+\.\d+\.\d+\z") ||
+                !Version.TryParse(release.patch.fromVersion + ".0", out from) || release.patch.size <= 0 ||
+                !System.Text.RegularExpressions.Regex.IsMatch(release.patch.digest ?? "", @"\Asha256:[a-fA-F0-9]{64}\z"))
+                release.patch = null;
+            else release.patch.browser_download_url = "https://github.com/" + Repo + "/releases/download/windows-v" + version.ToString(3) + "/TikTok-Bot-Patch.zip";
+        }
         return version;
     }
 
     internal sealed class Asset
     {
         public string version { get; set; }
+        public string browser_download_url { get; set; }
+        public string digest { get; set; }
+        public long size { get; set; }
+        public PatchAsset patch { get; set; }
+    }
+
+    internal sealed class PatchAsset
+    {
+        public string fromVersion { get; set; }
         public string browser_download_url { get; set; }
         public string digest { get; set; }
         public long size { get; set; }
