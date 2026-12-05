@@ -42,7 +42,7 @@ internal sealed class ChatReplies : UserControl
 
     private readonly CheckBox useAi = new CheckBox { Text = "Lokale KI", AutoSize = true };
     private readonly CheckBox autoSend = new CheckBox { Text = "Antworten automatisch in TikTok senden", AutoSize = true };
-    internal Func<string, Task<string>> SendLiveReply;
+    internal Func<string, string, Task<string>> SendLiveReply;
     internal bool AutoSendEnabled { get { return autoSend.Checked; } }
     private readonly CheckBox learn = new CheckBox { Text = "Lernvorschläge aus dem LIVE sammeln", AutoSize = true };
     private readonly Queue<string> context = new Queue<string>();
@@ -293,7 +293,7 @@ internal sealed class ChatReplies : UserControl
         if (result == null && !custom.TryGetValue(NormalizeQuestion(text), out result))
             result = Suggest(text, gameName, requestsEnabled, commands.Wish, commands.Answer) ?? FindSavedAnswer(text, custom);
         if (result == null) result = learning.AnswerFor(text);
-        if (result != null) { await ShowReply(result, test); return; }
+        if (result != null) { await ShowReply(result, test, viewer); return; }
         if (!useAi.Checked)
         {
             if (test) status.Text = "Für diesen Kommentar gibt es keine feste Antwort.";
@@ -330,7 +330,7 @@ internal sealed class ChatReplies : UserControl
                 output.IndexOf(gameName.Trim(), StringComparison.OrdinalIgnoreCase) >= 0) output = null;
             if (output != null)
             {
-                await ShowReply(output, test);
+                await ShowReply(output, test, viewer);
                 if (IsDisposed || session != liveSession) return;
                 if (!test && learn.Checked && learningVersion == learning.ResetVersion) learning.Observe(text, output, viewer);
             }
@@ -443,12 +443,12 @@ internal sealed class ChatReplies : UserControl
     internal const string PauseNotice = "Antwortvorschlag bereit. Sendepause aktiv.";
     private int replyStatusVersion;
 
-    private async Task ShowReply(string reply, bool test)
+    private async Task ShowReply(string reply, bool test, string viewer = null)
     {
         Add(reply);
         if (!test && autoSend.Checked && SendLiveReply != null)
         {
-            var result = await SendLiveReply(reply);
+            var result = await SendLiveReply(reply, viewer);
             if (IsDisposed) return;
             var version = ++replyStatusVersion;
             status.Text = result;

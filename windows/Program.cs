@@ -116,7 +116,7 @@ internal sealed class BotWindow : Form
         music.BindSettings(BindSetting);
         replies.BindSettings(BindSetting);
         replies.SendLiveReply = SendLiveReply;
-        music.SendChoice = message => replies.AutoSendEnabled ? SendLiveReply(message, true) : System.Threading.Tasks.Task.FromResult<string>(null);
+        music.SendChoice = message => replies.AutoSendEnabled ? SendLiveReply(message, null, true) : System.Threading.Tasks.Task.FromResult<string>(null);
         comments.VoiceSettingsSaved += ShowSettingsFeedback;
         var profile = new Button { Text = "Profil öffnen", AutoSize = true, Enabled = false };
         profile.Click += delegate
@@ -792,7 +792,11 @@ internal sealed class BotWindow : Form
             !IsAllowedRoom("https://www.tiktok.com/@creator/live", null) &&
             LiveComments.CanReadChatInBackground(true, false) &&
             !LiveComments.CanReadChatInBackground(false, false) &&
-            !LiveComments.CanReadChatInBackground(true, true);
+            !LiveComments.CanReadChatInBackground(true, true) &&
+            LiveComments.SpeechLine("✨ Jonas 💜", "Hallo zusammen") == "Jonas: Hallo zusammen" &&
+            LiveComments.SpeechLine("✨💜", "Hallo") == "Hallo" &&
+            FormatViewerReply("viewer_1", "Die Antwort ist: Das Spiel heißt ETS2.") == "@viewer_1 Das Spiel heißt ETS2." &&
+            FormatViewerReply("", "Antwort") == null;
     }
 
     private async void CheckAccount(object sender, EventArgs args)
@@ -824,11 +828,16 @@ internal sealed class BotWindow : Form
         return false;
     }
 
-    private System.Threading.Tasks.Task<string> SendLiveReply(string reply) { return SendLiveReply(reply, false); }
+    private System.Threading.Tasks.Task<string> SendLiveReply(string reply, string viewer) { return SendLiveReply(reply, viewer, false); }
 
-    private async System.Threading.Tasks.Task<string> SendLiveReply(string reply, bool musicChoice)
+    private async System.Threading.Tasks.Task<string> SendLiveReply(string reply, string viewer, bool musicChoice)
     {
         const string fallback = "Antwortvorschlag bereit. ";
+        if (!musicChoice)
+        {
+            reply = FormatViewerReply(viewer, reply);
+            if (reply == null) return fallback + "TikTok-Benutzername konnte nicht sicher erkannt werden; Antwort wurde nicht ohne Markierung gesendet.";
+        }
         var core = browser.CoreWebView2;
         var target = watchedRoom;
         if (core == null || !comments.ChatAvailable || !IsAllowedRoom(core.Source, target))
@@ -967,6 +976,17 @@ internal sealed class BotWindow : Form
             return fallback + "TikTok-Sendeversuch fehlgeschlagen.";
         }
         finally { sendingReply = false; }
+    }
+
+    internal static string FormatViewerReply(string handle, string reply)
+    {
+        if (string.IsNullOrWhiteSpace(handle) ||
+            !Regex.IsMatch(handle.Trim().TrimStart('@'), @"\A[a-zA-Z0-9_.]{1,64}\z") ||
+            string.IsNullOrWhiteSpace(reply)) return null;
+        var cleanReply = Regex.Replace(reply.Trim(), @"\A(?:ja[, ]+)?(?:die\s+)?antwort\s+(?:ist|lautet)(?:\s+hier)?\s*[:,]?\s*", "", RegexOptions.IgnoreCase);
+        cleanReply = Regex.Replace(cleanReply, @"\Aantwort\s*:\s*", "", RegexOptions.IgnoreCase).Trim();
+        if (cleanReply.Length == 0) return null;
+        return "@" + handle.Trim().TrimStart('@') + " " + cleanReply;
     }
 
     private async System.Threading.Tasks.Task<string> ConfirmReplySent(Microsoft.Web.WebView2.Core.CoreWebView2 core, string target, string reply)

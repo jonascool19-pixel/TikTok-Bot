@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
 using System.Speech.Synthesis;
+using System.Text.RegularExpressions;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using Microsoft.Web.WebView2.Core;
@@ -282,7 +283,8 @@ internal sealed class LiveComments : UserControl
                 var onViewer = ViewerComment;
                 if (ViewerActivity != null) ViewerActivity(comment.Handle, comment.Name);
                 var spamComment = onViewer != null && await onViewer(comment.Handle, comment.Name, comment.Text);
-                if (!spamComment && read.Checked && (ShouldReadComment == null || ShouldReadComment(comment.Text))) Speak(line);
+                if (!spamComment && read.Checked && (ShouldReadComment == null || ShouldReadComment(comment.Text)))
+                    Speak(SpeechLine(comment.Name, comment.Text));
             }
         }
         catch (InvalidOperationException error) { ReportPollError(current, "LIVE-Chat vorübergehend nicht verfügbar.", error); }
@@ -306,6 +308,13 @@ internal sealed class LiveComments : UserControl
     internal static bool CanReadChatInBackground(bool chatRootAvailable, bool explicitlyOffline)
     {
         return chatRootAvailable && !explicitlyOffline;
+    }
+
+    internal static string SpeechLine(string name, string text)
+    {
+        var spokenName = Regex.Replace(name ?? "", @"[^\p{L}\p{N}\s]", " ");
+        spokenName = Regex.Replace(spokenName, @"\s+", " ").Trim();
+        return string.IsNullOrWhiteSpace(spokenName) ? (text ?? "") : spokenName + ": " + (text ?? "");
     }
 
     internal static string GiftAnnouncement(string name, string title, int count = 1)
