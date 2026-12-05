@@ -19,6 +19,7 @@ internal sealed class LiveGiftFeed : IDisposable
     internal event Action<string, int?> RoomConnected;
     internal event Action RoomDisconnected;
     internal event Action StreamEnded;
+    internal event Action RoomOffline;
     internal event Action<int> GiftReceived;
 
     internal LiveGiftFeed(Control owner, Action<string, string, int> onGift)
@@ -100,7 +101,9 @@ internal sealed class LiveGiftFeed : IDisposable
             case "ended":
                 if (StreamEnded != null) StreamEnded();
                 break;
-            case "offline": break;
+            case "offline":
+                if (RoomOffline != null) RoomOffline();
+                break;
             case "catalog-error": ErrorLog.Write("Geschenke", "Geschenkkatalog konnte nicht geladen werden." + Detail(message.detail)); break;
             case "timeout":
             case "error": ErrorLog.Write("Geschenke", "TikTok-LIVE-Ereignisverbindung fehlgeschlagen. Verbindung wird erneut versucht." + Detail(message.detail)); break;

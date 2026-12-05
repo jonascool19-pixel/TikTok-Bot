@@ -242,9 +242,10 @@ internal sealed class BotWindow : Form
         comments.AudienceChanged += stats.SetAudience;
         comments.ConnectionChanged += connected => stats.ChatConnection(watchedRoom, connected);
         gifts.AudienceChanged += stats.SetEventAudience;
-        gifts.RoomConnected += (id, started) => stats.EventConnection(watchedRoom, id, started);
+        gifts.RoomConnected += (id, started) => { comments.SetLiveEnded(false); stats.EventConnection(watchedRoom, id, started); };
         gifts.RoomDisconnected += stats.EventDisconnected;
-        gifts.StreamEnded += stats.StreamEnded;
+        gifts.StreamEnded += () => { comments.SetLiveEnded(true); stats.StreamEnded(); };
+        gifts.RoomOffline += () => comments.SetLiveEnded(true);
         gifts.GiftReceived += stats.RecordGift;
         FormClosing += delegate
         {
@@ -789,10 +790,9 @@ internal sealed class BotWindow : Form
             IsAllowedRoom("https://www.tiktok.com/@Creator/live?share=1", LiveAddress("@creator")) &&
             !IsAllowedRoom("https://www.tiktok.com/@other/live", LiveAddress("@creator")) &&
             !IsAllowedRoom("https://www.tiktok.com/@creator/live", null) &&
-            !LiveComments.IsPlaybackAdvancing(null, 3) &&
-            !LiveComments.IsPlaybackAdvancing(3, null) &&
-            !LiveComments.IsPlaybackAdvancing(3, 3) &&
-            LiveComments.IsPlaybackAdvancing(3, 5);
+            LiveComments.CanReadChatInBackground(true, false) &&
+            !LiveComments.CanReadChatInBackground(false, false) &&
+            !LiveComments.CanReadChatInBackground(true, true);
     }
 
     private async void CheckAccount(object sender, EventArgs args)
