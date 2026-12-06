@@ -63,15 +63,48 @@ internal sealed class LiveComments : UserControl
         const text = parts.filter(part => !parts.some(parent => parent !== part && parent.contains(part)))
             .map(part => part.innerText || part.textContent).join(' ');
         if (!name || !text) continue;
-        const owner = name.closest('[data-unique-id]') || row.querySelector('[data-unique-id]');
-        const link = name.closest('a[href]') || name.querySelector('a[href]') || row.querySelector('a[href^=""/@""]');
-        let profile;
-        try { if (link && link.href) profile = new URL(link.href, location.href); } catch {}
-        const fromLink = profile && (profile.origin === location.origin || profile.origin === 'https://www.tiktok.com') &&
-            profile.pathname.match(/^\/@([\w.]{1,64})\/?$/);
-        const rawHandle = name.getAttribute('data-unique-id') || row.getAttribute('data-unique-id') ||
-            (owner && owner.getAttribute('data-unique-id')) || '';
-        const handle = fromLink ? fromLink[1] : (/^@?[\w.]{1,64}$/.test(rawHandle) ? rawHandle.replace(/^@/, '') : '');
+        const validHandle = value => {
+            const candidate = (value || '').trim().replace(/^@/, '');
+            return /^[\w.]{1,64}$/.test(candidate) ? candidate : '';
+        };
+        const handleFromLink = href => {
+            try {
+                const profile = new URL(href, location.href);
+                if (profile.origin !== location.origin && profile.origin !== 'https://www.tiktok.com') return '';
+                const match = profile.pathname.match(/^\/@([\w.]{1,64})(?:\/|$)/);
+                return match ? validHandle(match[1]) : '';
+            } catch { return ''; }
+        };
+        let handle = '';
+        // TikTok has moved data-unique-id between the owner label, its wrappers,
+        // and the chat row over time. Walk the author branch before searching the row.
+        for (let node = name; node && !handle; node = node.parentElement) {
+            handle = validHandle(node.getAttribute('data-unique-id'));
+            if (node === row) break;
+        }
+        for (let node = row.parentElement, depth = 0; node && node !== root && !handle && depth < 4; node = node.parentElement, depth++)
+            handle = validHandle(node.getAttribute('data-unique-id'));
+        if (!handle) {
+            for (const owner of row.querySelectorAll('[data-unique-id]')) {
+                if (owner.contains(name) || name.contains(owner)) {
+                    handle = validHandle(owner.getAttribute('data-unique-id'));
+                    if (handle) break;
+                }
+            }
+        }
+        // Prefer links that actually wrap the displayed author name; other links
+        // in a chat row may point to a mentioned user instead of the commenter.
+        if (!handle) {
+            const links = [];
+            const ownerLink = name.closest('a[href]');
+            if (ownerLink) links.push(ownerLink);
+            for (const link of row.querySelectorAll('a[href]'))
+                if ((link.contains(name) || name.contains(link)) && !links.includes(link)) links.push(link);
+            for (const link of links) {
+                handle = handleFromLink(link.href || link.getAttribute('href'));
+                if (handle) break;
+            }
+        }
         const entry = { Name: name.textContent.trim().slice(0,80), Text: text.trim().slice(0,300), Handle: handle };
         if (!entry.Name || !entry.Text) continue;
         const key = JSON.stringify(entry);
@@ -240,13 +273,20 @@ internal sealed class LiveComments : UserControl
             "row.querySelector('.break-words').textContent = 'Wie heißt das Spiel?';" +
             "row.setAttribute('data-unique-id', 'test.viewer');" +
             "row.insertAdjacentHTML('beforeend', '<a class=\"break-words align-middle\" href=\"/@mentioned\">mit Mod</a>');" +
-            "document.querySelector('[data-e2e=chat-room]').appendChild(row);");
+            "document.querySelector('[data-e2e=chat-room]').appendChild(row);" +
+            "const root = document.querySelector('[data-e2e=chat-room]');" +
+            "const wrapped = document.createElement('div'); wrapped.setAttribute('data-unique-id','wrapped.viewer');" +
+            "wrapped.innerHTML = '<div data-e2e=\"chat-message\"><a href=\"#\"><b data-e2e=\"message-owner-name\">Wrapped</b></a><span class=\"break-words align-middle\">Erste Frage</span></div>'; root.appendChild(wrapped);" +
+            "const linked = document.createElement('div');" +
+            "linked.innerHTML = '<div data-e2e=\"chat-message\"><a href=\"/@linked.viewer/video/123\"><b data-e2e=\"message-owner-name\">Linked</b></a><span class=\"break-words align-middle\">Zweite Frage</span></div>'; root.appendChild(linked);");
         var added = serializer.Deserialize<List<Comment>>(await core.ExecuteScriptAsync(ReadComments));
         var repeated = serializer.Deserialize<List<Comment>>(await core.ExecuteScriptAsync(ReadComments));
         await core.ExecuteScriptAsync("const root = document.querySelector('[data-e2e=chat-room]'); root.replaceWith(root.cloneNode(true));");
         var remounted = serializer.Deserialize<List<Comment>>(await core.ExecuteScriptAsync(ReadComments));
-        return initial != null && initial.Count == 0 && added != null && added.Count == 1 &&
+        return initial != null && initial.Count == 0 && added != null && added.Count == 3 &&
             added[0].Name == "Zuschauer" && added[0].Handle == "test.viewer" && added[0].Text == "Wie heißt das Spiel? mit Mod" &&
+            added[1].Name == "Wrapped" && added[1].Handle == "wrapped.viewer" &&
+            added[2].Name == "Linked" && added[2].Handle == "linked.viewer" &&
             repeated != null && repeated.Count == 0 && remounted != null && remounted.Count == 0 &&
             GiftAnnouncement("Alex", "Rose") == "Alex hat ein Geschenk geschickt: Rose. Danke, Alex, für Rose!";
     }
