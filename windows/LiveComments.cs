@@ -50,20 +50,32 @@ internal sealed class LiveComments : UserControl
 
     private const string ReadComments = @"
 (() => {
-    const root = document.querySelector('[data-e2e=""live-chat-container""], [data-e2e=""chat-room""]');
-    if (!root) return null;
+    const rowSelector = '[data-e2e=""chat-message""], [data-e2e*=""chat-message"" i]';
+    const exactRoot = document.querySelector('[data-e2e=""live-chat-container""], [data-e2e=""chat-room""]');
+    const root = exactRoot || Array.from(document.querySelectorAll('[data-e2e*=""chat"" i], [role=""log""]'))
+        .find(node => node.querySelector(rowSelector + ', [role=""listitem""]')) || null;
+    if (!root) return {available:false, comments:[]};
     const previous = window.__ttbChatRows;
     const state = previous && previous.path === location.pathname ? previous :
         {path: location.pathname, root: null, seen: new WeakMap(), fingerprints: new Set(), order: [], initialized: false};
     state.root = root;
     window.__ttbChatRows = state;
     const comments = [];
-    for (const row of Array.from(root.querySelectorAll('[data-e2e=""chat-message""]')).slice(-100)) {
-        const name = row.querySelector('[data-e2e=""message-owner-name""]');
-        const parts = Array.from(row.querySelectorAll('.break-words.align-middle')).filter(part => !part.contains(name));
+    let rows = Array.from(root.querySelectorAll(rowSelector));
+    if (!rows.length) rows = Array.from(root.querySelectorAll('[role=""listitem""]'));
+    let parsedRows = 0;
+    for (const row of rows.slice(-100)) {
+        const name = row.querySelector('[data-e2e=""message-owner-name""], [data-e2e*=""owner-name"" i], [data-e2e*=""user-name"" i], [data-e2e*=""username"" i]');
+        const textSelector = '.break-words, [data-e2e*=""message-content"" i], [data-e2e*=""chat-text"" i]';
+        let parts = Array.from(row.querySelectorAll(textSelector)).filter(part => !name || !part.contains(name));
+        if (!parts.length) parts = Array.from(row.querySelectorAll('span, p, [dir=""auto""]')).filter(part => !name || !part.contains(name));
         const text = parts.filter(part => !parts.some(parent => parent !== part && parent.contains(part)))
             .map(part => part.innerText || part.textContent).join(' ');
-        if (!name || !text) continue;
+        if (!text) continue;
+        const authorLink = (name && name.closest('a[href]')) || Array.from(row.querySelectorAll('a[href]'))
+            .find(link => /\/@[\w.]{1,64}(?:\/|$)/.test(link.getAttribute('href') || ''));
+        const nameText = name && (name.innerText || name.textContent) || authorLink && (authorLink.innerText || authorLink.textContent);
+        if (!nameText) continue;
         const validHandle = value => {
             const candidate = (value || '').trim().replace(/^@/, '');
             return /^[\w.]{1,64}$/.test(candidate) ? candidate : '';
@@ -79,7 +91,7 @@ internal sealed class LiveComments : UserControl
         let handle = '';
         // TikTok has moved data-unique-id between the owner label, its wrappers,
         // and the chat row over time. Walk the author branch before searching the row.
-        for (let node = name; node && !handle; node = node.parentElement) {
+        for (let node = name || authorLink; node && !handle; node = node.parentElement) {
             handle = validHandle(node.getAttribute('data-unique-id'));
             if (node === row) break;
         }
@@ -87,7 +99,7 @@ internal sealed class LiveComments : UserControl
             handle = validHandle(node.getAttribute('data-unique-id'));
         if (!handle) {
             for (const owner of row.querySelectorAll('[data-unique-id]')) {
-                if (owner.contains(name) || name.contains(owner)) {
+                if (!name || owner.contains(name) || name.contains(owner)) {
                     handle = validHandle(owner.getAttribute('data-unique-id'));
                     if (handle) break;
                 }
@@ -97,23 +109,25 @@ internal sealed class LiveComments : UserControl
         // in a chat row may point to a mentioned user instead of the commenter.
         if (!handle) {
             const links = [];
-            const ownerLink = name.closest('a[href]');
+            const ownerLink = name && name.closest('a[href]');
             if (ownerLink) links.push(ownerLink);
             for (const link of row.querySelectorAll('a[href]'))
-                if ((link.contains(name) || name.contains(link)) && !links.includes(link)) links.push(link);
+                if (name && (link.contains(name) || name.contains(link)) && !links.includes(link)) links.push(link);
             for (const link of links) {
                 handle = handleFromLink(link.href || link.getAttribute('href'));
                 if (handle) break;
             }
         }
-        const entry = { Name: name.textContent.trim().slice(0,80), Text: text.trim().slice(0,300), Handle: handle };
+        const entry = { Name: nameText.trim().slice(0,80), Text: text.trim().slice(0,300), Handle: handle };
         if (!entry.Name || !entry.Text) continue;
+        parsedRows++;
         const key = JSON.stringify(entry);
         const messageId = row.getAttribute('data-message-id') || row.getAttribute('data-msgid') || row.getAttribute('data-id');
         const fingerprint = location.pathname + '|' + (messageId ? 'id:' + messageId + '|' : 'text:') +
             JSON.stringify([handle.toLowerCase(), entry.Name.toLowerCase(), entry.Text.replace(/\s+/g, ' ').trim()]);
         if (!state.fingerprints.has(fingerprint)) {
-            if (state.initialized) comments.push(entry);
+            entry.IsNew = state.initialized;
+            comments.push(entry);
             state.fingerprints.add(fingerprint);
             state.order.push(fingerprint);
             if (state.order.length > 2000) state.fingerprints.delete(state.order.shift());
@@ -121,7 +135,7 @@ internal sealed class LiveComments : UserControl
         state.seen.set(row, key);
     }
     state.initialized = true;
-    return comments;
+    return {available:true, rowCount:rows.length, parsedRows, comments};
 })()";
 
     private readonly CheckBox readGifts = new CheckBox { Text = "Geschenke ansagen und danken", AutoSize = true };
@@ -269,7 +283,7 @@ internal sealed class LiveComments : UserControl
     internal static async System.Threading.Tasks.Task<bool> VerifyReader(CoreWebView2 core)
     {
         var serializer = new JavaScriptSerializer();
-        var initial = serializer.Deserialize<List<Comment>>(await core.ExecuteScriptAsync(ReadComments));
+        var initial = serializer.Deserialize<ChatPollResult>(await core.ExecuteScriptAsync(ReadComments));
         await core.ExecuteScriptAsync("const row = document.querySelector('[data-e2e=chat-message]').cloneNode(true);" +
             "row.querySelector('.break-words').textContent = 'Wie heißt das Spiel?';" +
             "row.setAttribute('data-unique-id', 'test.viewer');" +
@@ -280,15 +294,20 @@ internal sealed class LiveComments : UserControl
             "wrapped.innerHTML = '<div data-e2e=\"chat-message\"><a href=\"#\"><b data-e2e=\"message-owner-name\">Wrapped</b></a><span class=\"break-words align-middle\">Erste Frage</span></div>'; root.appendChild(wrapped);" +
             "const linked = document.createElement('div');" +
             "linked.innerHTML = '<div data-e2e=\"chat-message\"><a href=\"https://www.tiktok.com/@linked.viewer/video/123\"><b data-e2e=\"message-owner-name\">Linked</b></a><span class=\"break-words align-middle\">Zweite Frage</span></div>'; root.appendChild(linked);");
-        var added = serializer.Deserialize<List<Comment>>(await core.ExecuteScriptAsync(ReadComments));
-        var repeated = serializer.Deserialize<List<Comment>>(await core.ExecuteScriptAsync(ReadComments));
+        await core.ExecuteScriptAsync("const fallback = document.createElement('div');" +
+            "fallback.innerHTML = '<div data-e2e=\"Chat-Message\"><b data-e2e=\"user-name\">Fallback</b><p class=\"break-words\">Text ohne align-middle</p></div>';" +
+            "document.querySelector('[data-e2e=chat-room]').appendChild(fallback);");
+        var added = serializer.Deserialize<ChatPollResult>(await core.ExecuteScriptAsync(ReadComments));
+        var repeated = serializer.Deserialize<ChatPollResult>(await core.ExecuteScriptAsync(ReadComments));
         await core.ExecuteScriptAsync("const root = document.querySelector('[data-e2e=chat-room]'); root.replaceWith(root.cloneNode(true));");
-        var remounted = serializer.Deserialize<List<Comment>>(await core.ExecuteScriptAsync(ReadComments));
-        return initial != null && initial.Count == 0 && added != null && added.Count == 3 &&
-            added[0].Name == "Zuschauer" && added[0].Handle == "test.viewer" && added[0].Text == "Wie heißt das Spiel? mit Mod" &&
-            added[1].Name == "Wrapped" && added[1].Handle == "wrapped.viewer" &&
-            added[2].Name == "Linked" && added[2].Handle == "linked.viewer" &&
-            repeated != null && repeated.Count == 0 && remounted != null && remounted.Count == 0 &&
+        var remounted = serializer.Deserialize<ChatPollResult>(await core.ExecuteScriptAsync(ReadComments));
+        return initial != null && initial.available && initial.comments.Count == 1 && !initial.comments[0].IsNew &&
+            added != null && added.available && added.comments.Count == 4 &&
+            added.comments[0].Name == "Zuschauer" && added.comments[0].Handle == "test.viewer" && added.comments[0].Text == "Wie heißt das Spiel? mit Mod" && added.comments[0].IsNew &&
+            added.comments[1].Name == "Wrapped" && added.comments[1].Handle == "wrapped.viewer" && added.comments[1].IsNew &&
+            added.comments[2].Name == "Linked" && added.comments[2].Handle == "linked.viewer" && added.comments[2].IsNew &&
+            added.comments[3].Name == "Fallback" && added.comments[3].Text == "Text ohne align-middle" && added.comments[3].IsNew &&
+            repeated != null && repeated.available && repeated.comments.Count == 0 && remounted != null && remounted.comments.Count == 0 &&
             GiftAnnouncement("Alex", "Rose") == "Alex hat ein Geschenk geschickt: Rose. Danke, Alex, für Rose!";
     }
 
@@ -322,12 +341,16 @@ internal sealed class LiveComments : UserControl
             if (IsDisposed || current != generation || !isAllowedRoom(browser.Source)) return;
             var explicitlyOffline = streamEnded || String.Equals(offlineResult, "true", StringComparison.OrdinalIgnoreCase);
             var audience = json.Deserialize<string>(audienceResult);
-            var comments = json.Deserialize<List<Comment>>(result);
-            var chatAvailable = CanReadChatInBackground(comments != null, explicitlyOffline);
+            var chat = json.Deserialize<ChatPollResult>(result);
+            var comments = chat == null ? null : chat.comments;
+            var chatAvailable = CanReadChatInBackground(chat != null && chat.available, explicitlyOffline);
             SetConnection(chatAvailable);
             if (AudienceChanged != null) AudienceChanged(string.IsNullOrWhiteSpace(audience) ? null : audience);
             status.Text = explicitlyOffline ? "Das LIVE ist beendet oder offline." :
-                comments == null ? "Warte auf den LIVE-Chat …" : "LIVE-Chat wird mitgelesen.";
+                chat == null || !chat.available ? "TikTok-Chatbereich nicht erkannt. Lade die LIVE-Seite neu." :
+                chat.rowCount == 0 ? "Chatbereich erkannt. Warte auf Nachrichten …" :
+                chat.parsedRows == 0 ? "Chatnachrichten erkannt, aber Textformat wird nicht unterstützt." :
+                "LIVE-Chat wird mitgelesen.";
             if (!chatAvailable) return;
             foreach (var comment in comments)
             {
@@ -335,6 +358,7 @@ internal sealed class LiveComments : UserControl
                 if (history.Items.Count == 200) history.Items.RemoveAt(0);
                 history.Items.Add(line);
                 history.TopIndex = history.Items.Count - 1;
+                if (!comment.IsNew) continue;
                 var suppress = IsOwnComment != null && IsOwnComment(comment.Handle, comment.Text);
                 if (!suppress && !string.IsNullOrWhiteSpace(comment.Handle))
                     suppress = await ProcessAutomationComment(comment.Handle, comment.Name, comment.Text);
@@ -497,5 +521,14 @@ internal sealed class LiveComments : UserControl
         public string Name { get; set; }
         public string Text { get; set; }
         public string Handle { get; set; }
+        public bool IsNew { get; set; }
+    }
+
+    private sealed class ChatPollResult
+    {
+        public bool available { get; set; }
+        public int rowCount { get; set; }
+        public int parsedRows { get; set; }
+        public List<Comment> comments { get; set; }
     }
 }
