@@ -836,7 +836,11 @@ internal sealed class BotWindow : Form
         if (!musicChoice)
         {
             reply = FormatViewerReply(viewer, reply);
-            if (reply == null) return fallback + "TikTok-Benutzername konnte nicht sicher erkannt werden; Antwort wurde nicht ohne Markierung gesendet.";
+            if (reply == null)
+            {
+                ErrorLog.Write("Chatantworten", "Antwort wurde nicht gesendet, weil TikToks eindeutiger Benutzername fehlt.");
+                return fallback + "TikTok-Benutzername konnte nicht sicher erkannt werden; Antwort wurde nicht ohne Markierung gesendet.";
+            }
         }
         var core = browser.CoreWebView2;
         var target = watchedRoom;

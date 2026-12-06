@@ -32,7 +32,7 @@ internal sealed class ChatReplies : UserControl
     private readonly TextBox game = new TextBox { Width = 210, MaxLength = 100, AccessibleName = "Spielname optional" };
     private readonly TextBox sample = new TextBox { Width = 260, MaxLength = 500, AccessibleName = "Testkommentar" };
     private readonly ListBox history = new ListBox { Dock = DockStyle.Fill, AccessibleName = "Antwortvorschläge" };
-    private readonly Label status = new Label { Dock = DockStyle.Bottom, Height = 30, Text = "Vorschläge erscheinen hier. Du sendest sie im TikTok-Chat." };
+    private readonly Label status = new Label { Dock = DockStyle.Bottom, Height = 30, Text = "Antworten erscheinen hier. Lokale KI und automatischer Versand sind aktiviert." };
     private readonly Button copy = new Button { Text = "Antwort kopieren", AutoSize = true };
     private readonly CheckBox autoGame = new CheckBox { Text = "Spiel automatisch erkennen", AutoSize = true, Checked = true };
     private readonly Label gameStatus = new Label { AutoSize = true, Text = "Spielerkennung wird gestartet …" };
@@ -40,14 +40,16 @@ internal sealed class ChatReplies : UserControl
     private string detectedGame;
     private bool detectingGame;
 
-    private readonly CheckBox useAi = new CheckBox { Text = "Lokale KI", AutoSize = true };
-    private readonly CheckBox autoSend = new CheckBox { Text = "Antworten automatisch in TikTok senden", AutoSize = true };
+    private readonly CheckBox useAi = new CheckBox { Text = "Lokale KI", AutoSize = true, Checked = true };
+    private readonly CheckBox autoSend = new CheckBox { Text = "Antworten automatisch in TikTok senden", AutoSize = true, Checked = true };
     internal Func<string, string, Task<string>> SendLiveReply;
     internal bool AutoSendEnabled { get { return autoSend.Checked; } }
     private readonly CheckBox learn = new CheckBox { Text = "Lernvorschläge aus dem LIVE sammeln", AutoSize = true };
     private readonly Queue<string> context = new Queue<string>();
     private bool generating;
     private int liveSession;
+    private readonly Queue<LiveReplyRequest> pendingLiveReplies = new Queue<LiveReplyRequest>();
+    private bool processingLiveReplies;
     private Dictionary<string, string> custom = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
     private readonly MusicCommands commands;
@@ -263,21 +265,60 @@ internal sealed class ChatReplies : UserControl
         finally { detectingGame = false; }
     }
 
-    internal async void ConsiderLiveComment(string text, bool requestsEnabled, string viewer)
+    internal void ConsiderLiveComment(string text, bool requestsEnabled, string viewer)
     {
-        if (!enabled.Checked) return;
-        await Reply(text, requestsEnabled, false, viewer);
+        if (IsDisposed || !enabled.Checked || string.IsNullOrWhiteSpace(text)) return;
+        if (pendingLiveReplies.Count >= 20)
+        {
+            ErrorLog.Write("Chatantworten", "Antwortwarteschlange voll; neue Chatfrage wurde übersprungen.");
+            status.Text = "Antwortwarteschlange voll. Details stehen im Fehlerlog.";
+            return;
+        }
+        pendingLiveReplies.Enqueue(new LiveReplyRequest
+        {
+            Text = text,
+            Viewer = viewer,
+            RequestsEnabled = requestsEnabled,
+            Session = liveSession
+        });
+        if (!processingLiveReplies) ProcessLiveReplies();
+    }
+
+    private async void ProcessLiveReplies()
+    {
+        if (processingLiveReplies || IsDisposed) return;
+        processingLiveReplies = true;
+        try
+        {
+            while (pendingLiveReplies.Count > 0 && !IsDisposed)
+            {
+                var item = pendingLiveReplies.Dequeue();
+                if (item.Session != liveSession || !enabled.Checked) continue;
+                await Reply(item.Text, item.RequestsEnabled, false, item.Viewer);
+            }
+        }
+        catch (Exception error)
+        {
+            if (!IsDisposed) status.Text = "Chatantwort konnte nicht verarbeitet werden. Details stehen im Fehlerlog.";
+            ErrorLog.Write("Chatantworten", "Warteschlange für LIVE-Antworten fehlgeschlagen.", error);
+        }
+        finally
+        {
+            processingLiveReplies = false;
+            if (pendingLiveReplies.Count > 0 && !IsDisposed) ProcessLiveReplies();
+        }
     }
 
     internal void ResetLiveContext()
     {
         context.Clear();
         liveSession++;
+        pendingLiveReplies.Clear();
     }
 
     private async Task Reply(string text, bool requestsEnabled, bool test, string viewer = null)
     {
-        if (string.IsNullOrWhiteSpace(text)) return;
+        if (string.IsNullOrWhiteSpace(text) || (!test && !enabled.Checked)) return;
         if (commands.IsCommand(text))
         {
             if (test) status.Text = "Dieser Befehl wird unter Musik verarbeitet.";
@@ -296,7 +337,7 @@ internal sealed class ChatReplies : UserControl
         if (result != null) { await ShowReply(result, test, viewer); return; }
         if (!useAi.Checked)
         {
-            if (test) status.Text = "Für diesen Kommentar gibt es keine feste Antwort.";
+            status.Text = "Keine feste Antwort gefunden. Aktiviere die lokale KI für weitere Chatfragen.";
             return;
         }
         var previous = test ? new string[0] : context.ToArray();
@@ -307,7 +348,7 @@ internal sealed class ChatReplies : UserControl
         }
         if (generating)
         {
-            if (test) status.Text = "Eine lokale KI-Antwort wird gerade erstellt.";
+            status.Text = "Eine lokale KI-Antwort wird gerade erstellt.";
             return;
         }
         generating = true;
@@ -446,7 +487,12 @@ internal sealed class ChatReplies : UserControl
     private async Task ShowReply(string reply, bool test, string viewer = null)
     {
         Add(reply);
-        if (!test && autoSend.Checked && SendLiveReply != null)
+        if (!test && autoSend.Checked && SendLiveReply == null)
+        {
+            status.Text = "Antwort erstellt, aber die TikTok-Sendefunktion ist nicht verbunden.";
+            ErrorLog.Write("Chatantworten", "Antwort konnte nicht gesendet werden (missing-sender).");
+        }
+        else if (!test && autoSend.Checked)
         {
             var result = await SendLiveReply(reply, viewer);
             if (IsDisposed) return;
@@ -468,6 +514,14 @@ internal sealed class ChatReplies : UserControl
         history.Items.Add(reply);
         history.SelectedIndex = history.Items.Count - 1;
         status.Text = "Antwortvorschlag bereit.";
+    }
+
+    private sealed class LiveReplyRequest
+    {
+        internal string Text;
+        internal string Viewer;
+        internal bool RequestsEnabled;
+        internal int Session;
     }
 
     internal static string Suggest(string text, string game, bool requestsEnabled = false, string wishCommand = MusicCommands.DefaultWish, string answerCommand = MusicCommands.DefaultAnswer)

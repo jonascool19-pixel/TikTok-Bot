@@ -61,12 +61,14 @@ internal sealed class LiveComments : UserControl
         const text = parts.filter(part => !parts.some(parent => parent !== part && parent.contains(part)))
             .map(part => part.innerText || part.textContent).join(' ');
         if (!name || !text) continue;
-        const link = name.closest('a[href]') || name.querySelector('a[href]');
+        const owner = name.closest('[data-unique-id]') || row.querySelector('[data-unique-id]');
+        const link = name.closest('a[href]') || name.querySelector('a[href]') || row.querySelector('a[href^=""/@""]');
         let profile;
         try { if (link && link.href) profile = new URL(link.href, location.href); } catch {}
         const fromLink = profile && (profile.origin === location.origin || profile.origin === 'https://www.tiktok.com') &&
             profile.pathname.match(/^\/@([\w.]{1,64})\/?$/);
-        const rawHandle = name.getAttribute('data-unique-id') || row.getAttribute('data-unique-id') || '';
+        const rawHandle = name.getAttribute('data-unique-id') || row.getAttribute('data-unique-id') ||
+            (owner && owner.getAttribute('data-unique-id')) || '';
         const handle = fromLink ? fromLink[1] : (/^@?[\w.]{1,64}$/.test(rawHandle) ? rawHandle.replace(/^@/, '') : '');
         const entry = { Name: name.textContent.trim().slice(0,80), Text: text.trim().slice(0,300), Handle: handle };
         if (!entry.Name || !entry.Text) continue;
