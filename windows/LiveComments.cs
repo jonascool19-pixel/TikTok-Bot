@@ -52,8 +52,10 @@ internal sealed class LiveComments : UserControl
     const root = document.querySelector('[data-e2e=""live-chat-container""], [data-e2e=""chat-room""]');
     if (!root) return null;
     const previous = window.__ttbChatRows;
-    const seen = previous && previous.root === root ? previous.seen : new WeakMap();
-    window.__ttbChatRows = {root, seen};
+    const state = previous && previous.path === location.pathname ? previous :
+        {path: location.pathname, root: null, seen: new WeakMap(), fingerprints: new Set(), order: [], initialized: false};
+    state.root = root;
+    window.__ttbChatRows = state;
     const comments = [];
     for (const row of Array.from(root.querySelectorAll('[data-e2e=""chat-message""]')).slice(-100)) {
         const name = row.querySelector('[data-e2e=""message-owner-name""]');
@@ -73,9 +75,18 @@ internal sealed class LiveComments : UserControl
         const entry = { Name: name.textContent.trim().slice(0,80), Text: text.trim().slice(0,300), Handle: handle };
         if (!entry.Name || !entry.Text) continue;
         const key = JSON.stringify(entry);
-        if (previous && previous.root === root && seen.get(row) !== key) comments.push(entry);
-        seen.set(row, key);
+        const messageId = row.getAttribute('data-message-id') || row.getAttribute('data-msgid') || row.getAttribute('data-id');
+        const fingerprint = location.pathname + '|' + (messageId ? 'id:' + messageId + '|' : 'text:') +
+            JSON.stringify([handle.toLowerCase(), entry.Name.toLowerCase(), entry.Text.replace(/\s+/g, ' ').trim()]);
+        if (!state.fingerprints.has(fingerprint)) {
+            if (state.initialized) comments.push(entry);
+            state.fingerprints.add(fingerprint);
+            state.order.push(fingerprint);
+            if (state.order.length > 2000) state.fingerprints.delete(state.order.shift());
+        }
+        state.seen.set(row, key);
     }
+    state.initialized = true;
     return comments;
 })()";
 
@@ -232,9 +243,11 @@ internal sealed class LiveComments : UserControl
             "document.querySelector('[data-e2e=chat-room]').appendChild(row);");
         var added = serializer.Deserialize<List<Comment>>(await core.ExecuteScriptAsync(ReadComments));
         var repeated = serializer.Deserialize<List<Comment>>(await core.ExecuteScriptAsync(ReadComments));
+        await core.ExecuteScriptAsync("const root = document.querySelector('[data-e2e=chat-room]'); root.replaceWith(root.cloneNode(true));");
+        var remounted = serializer.Deserialize<List<Comment>>(await core.ExecuteScriptAsync(ReadComments));
         return initial != null && initial.Count == 0 && added != null && added.Count == 1 &&
             added[0].Name == "Zuschauer" && added[0].Handle == "test.viewer" && added[0].Text == "Wie heißt das Spiel? mit Mod" &&
-            repeated != null && repeated.Count == 0 &&
+            repeated != null && repeated.Count == 0 && remounted != null && remounted.Count == 0 &&
             GiftAnnouncement("Alex", "Rose") == "Alex hat ein Geschenk geschickt: Rose. Danke, Alex, für Rose!";
     }
 
