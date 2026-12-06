@@ -278,7 +278,7 @@ internal sealed class LiveComments : UserControl
             "const wrapped = document.createElement('div'); wrapped.setAttribute('data-unique-id','wrapped.viewer');" +
             "wrapped.innerHTML = '<div data-e2e=\"chat-message\"><a href=\"#\"><b data-e2e=\"message-owner-name\">Wrapped</b></a><span class=\"break-words align-middle\">Erste Frage</span></div>'; root.appendChild(wrapped);" +
             "const linked = document.createElement('div');" +
-            "linked.innerHTML = '<div data-e2e=\"chat-message\"><a href=\"/@linked.viewer/video/123\"><b data-e2e=\"message-owner-name\">Linked</b></a><span class=\"break-words align-middle\">Zweite Frage</span></div>'; root.appendChild(linked);");
+            "linked.innerHTML = '<div data-e2e=\"chat-message\"><a href=\"https://www.tiktok.com/@linked.viewer/video/123\"><b data-e2e=\"message-owner-name\">Linked</b></a><span class=\"break-words align-middle\">Zweite Frage</span></div>'; root.appendChild(linked);");
         var added = serializer.Deserialize<List<Comment>>(await core.ExecuteScriptAsync(ReadComments));
         var repeated = serializer.Deserialize<List<Comment>>(await core.ExecuteScriptAsync(ReadComments));
         await core.ExecuteScriptAsync("const root = document.querySelector('[data-e2e=chat-room]'); root.replaceWith(root.cloneNode(true));");
