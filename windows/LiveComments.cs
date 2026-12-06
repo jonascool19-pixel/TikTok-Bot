@@ -26,6 +26,7 @@ internal sealed class LiveComments : UserControl
     private Func<string, bool> isAllowedRoom;
     private int generation;
     private bool polling;
+    private readonly Dictionary<string, DateTime> recentAutomationComments = new Dictionary<string, DateTime>(StringComparer.Ordinal);
     private bool streamEnded;
     private bool speaking;
     private System.Threading.CancellationTokenSource characterSpeech;
@@ -334,17 +335,34 @@ internal sealed class LiveComments : UserControl
                 if (history.Items.Count == 200) history.Items.RemoveAt(0);
                 history.Items.Add(line);
                 history.TopIndex = history.Items.Count - 1;
-                if (IsOwnComment != null && IsOwnComment(comment.Handle, comment.Text)) continue;
-                var onViewer = ViewerComment;
-                if (ViewerActivity != null) ViewerActivity(comment.Handle, comment.Name);
-                var spamComment = onViewer != null && await onViewer(comment.Handle, comment.Name, comment.Text);
-                if (!spamComment && read.Checked && (ShouldReadComment == null || ShouldReadComment(comment.Text)))
+                var suppress = IsOwnComment != null && IsOwnComment(comment.Handle, comment.Text);
+                if (!suppress && !string.IsNullOrWhiteSpace(comment.Handle))
+                    suppress = await ProcessAutomationComment(comment.Handle, comment.Name, comment.Text);
+                if (!suppress && read.Checked && (ShouldReadComment == null || ShouldReadComment(comment.Text)))
                     Speak(SpeechLine(comment.Name, comment.Text));
             }
         }
         catch (InvalidOperationException error) { ReportPollError(current, "LIVE-Chat vorübergehend nicht verfügbar.", error); }
         catch (ArgumentException error) { ReportPollError(current, "LIVE-Chat konnte nicht gelesen werden.", error); }
         finally { polling = false; }
+    }
+
+    internal async System.Threading.Tasks.Task<bool> ProcessAutomationComment(string handle, string name, string text)
+    {
+        if (string.IsNullOrWhiteSpace(handle) || !Regex.IsMatch(handle, @"\A[a-zA-Z0-9_.]{1,64}\z") ||
+            string.IsNullOrWhiteSpace(name) || name.Length > 80 || string.IsNullOrWhiteSpace(text) || text.Length > 300)
+            return false;
+        var key = handle.ToLowerInvariant() + "|" + Regex.Replace(text, @"\s+", " ").Trim().ToLowerInvariant();
+        var now = DateTime.UtcNow;
+        foreach (var old in new List<string>(recentAutomationComments.Keys))
+            if (now - recentAutomationComments[old] > TimeSpan.FromSeconds(15)) recentAutomationComments.Remove(old);
+        if (recentAutomationComments.ContainsKey(key)) return true;
+        recentAutomationComments[key] = now;
+        if (recentAutomationComments.Count > 1000) recentAutomationComments.Clear();
+        if (IsOwnComment != null && IsOwnComment(handle, text)) return true;
+        if (ViewerActivity != null) ViewerActivity(handle, name);
+        var onViewer = ViewerComment;
+        return onViewer != null && await onViewer(handle, name, text);
     }
 
     private void ReportPollError(int current, string message, Exception error)

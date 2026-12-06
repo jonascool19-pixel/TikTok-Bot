@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { parseGift, parseAudience, roomAudience } from './receive.mjs';
+import { parseGift, parseAudience, parseChat, roomAudience } from './receive.mjs';
 
 const seen = new Set();
 const event = {
@@ -28,3 +28,10 @@ assert.equal(parseAudience({ common: { roomId: '20' }, total: '72' }, '10'), nul
 assert.deepEqual(parseAudience({ totalUser: '150' }, '10'), { kind: 'audience', count: null, total: 150 });
 assert.deepEqual(roomAudience({ data: { user_count: 27, stats: { total_user: 148 } } }), { kind: 'audience', count: 27, total: 148 });
 assert.equal(roomAudience({ data: { status: 4, user_count: 27 } }), null);
+const seenChat = new Set();
+const chat = { common: { msgId: 'chat-1', roomId: '10' }, user: { uniqueId: 'viewer.name', nickname: 'Viewer' }, comment: 'Wie heißt das Spiel?' };
+assert.deepEqual(parseChat(chat, '10', seenChat), { kind: 'chat', handle: 'viewer.name', name: 'Viewer', text: 'Wie heißt das Spiel?' });
+assert.equal(parseChat(chat, '10', seenChat), null);
+assert.equal(parseChat({ ...chat, common: { ...chat.common, msgId: 'chat-2', roomId: '11' } }, '10', seenChat), null);
+assert.equal(parseChat({ common: { msgId: 'chat-3', roomId: '10' }, user: { nickname: 'No handle' }, comment: 'Frage' }, '10', seenChat), null);
+assert.equal(parseChat({ ...chat, common: { ...chat.common, msgId: 'chat-4' }, comment: '   ' }, '10', seenChat), null);

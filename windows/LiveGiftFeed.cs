@@ -21,6 +21,7 @@ internal sealed class LiveGiftFeed : IDisposable
     internal event Action StreamEnded;
     internal event Action RoomOffline;
     internal event Action<int> GiftReceived;
+    internal event Action<string, string, string> ChatReceived;
 
     internal LiveGiftFeed(Control owner, Action<string, string, int> onGift)
     {
@@ -111,6 +112,12 @@ internal sealed class LiveGiftFeed : IDisposable
             case "audience":
                 if (AudienceChanged != null) AudienceChanged(message.count, message.total);
                 break;
+            case "chat":
+                if (!string.IsNullOrWhiteSpace(message.handle) && Regex.IsMatch(message.handle, @"\A[a-zA-Z0-9_.]{1,64}\z") &&
+                    !string.IsNullOrWhiteSpace(message.name) && message.name.Length <= 80 &&
+                    !string.IsNullOrWhiteSpace(message.text) && message.text.Length <= 300 && ChatReceived != null)
+                    ChatReceived(message.handle, message.name, message.text);
+                break;
             case "gift":
                 if (!string.IsNullOrWhiteSpace(message.name) && message.name.Length <= 80 &&
                     !string.IsNullOrWhiteSpace(message.title) && message.title.Length <= 80)
@@ -154,6 +161,8 @@ internal sealed class LiveGiftFeed : IDisposable
     {
         public string kind { get; set; }
         public string name { get; set; }
+        public string handle { get; set; }
+        public string text { get; set; }
         public string title { get; set; }
         public int? count { get; set; }
         public int? total { get; set; }

@@ -227,6 +227,11 @@ internal sealed class BotWindow : Form
             if (!await music.ConsiderRequest(handle, name, message)) replies.ConsiderLiveComment(message, music.RequestsEnabled, handle);
             return false;
         };
+        gifts.ChatReceived += async (handle, name, message) =>
+        {
+            try { await comments.ProcessAutomationComment(handle, name, message); }
+            catch (Exception error) { ErrorLog.Write("Chatantworten", "TikTok-Chatereignis konnte nicht verarbeitet werden.", error); }
+        };
         browser.NavigationStarting += delegate { music.ResetChoices(); replies.ResetLiveContext(); };
         musicTab.Controls.Add(music);
         var updatesTab = new TabPage("Updates");

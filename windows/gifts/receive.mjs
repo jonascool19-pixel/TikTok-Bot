@@ -36,6 +36,27 @@ export function parseAudience(event, roomId) {
     return count === null && total === null ? null : { kind: 'audience', count, total };
 }
 
+export function parseChat(event, roomId, seen) {
+    if (nonzero(event.common?.roomId) && String(event.common.roomId) !== String(roomId)) return null;
+    const rawHandle = event.user?.uniqueId ?? event.user?.unique_id ?? event.uniqueId ?? event.unique_id;
+    const handle = typeof rawHandle === 'string' ? rawHandle.trim().replace(/^@/, '') : '';
+    if (!/^[a-zA-Z0-9_.]{1,64}$/.test(handle)) return null;
+    const text = typeof event.comment === 'string' ? event.comment.replace(/[\x00-\x1f\x7f]/g, ' ').trim().slice(0, 300) : '';
+    if (!text) return null;
+    const id = nonzero(event.common?.msgId) || nonzero(event.msgId) || nonzero(event.messageId);
+    if (id && seen.has(id)) return null;
+    if (id) {
+        seen.add(id);
+        if (seen.size > 2048) seen.delete(seen.values().next().value);
+    }
+    return {
+        kind: 'chat',
+        handle,
+        name: clean(event.user?.nickname) || clean(event.user?.displayId) || handle,
+        text
+    };
+}
+
 function asCount(value) {
     if (typeof value !== 'number' && (typeof value !== 'string' || !/^\d+$/.test(value))) return null;
     const count = Number(value);
@@ -57,6 +78,7 @@ async function run(handle) {
         authenticateWs: false
     });
     const seen = new Set();
+    const seenChat = new Set();
     const catalog = new Map();
     let connected = false;
     let audienceTimer;
@@ -84,6 +106,11 @@ async function run(handle) {
     connection.on(WebcastEvent.ROOM_USER, event => {
         if (!connected) return;
         publishAudience(parseAudience(event, connection.roomId));
+    });
+    connection.on(WebcastEvent.CHAT, event => {
+        if (!connected) return;
+        const chat = parseChat(event, connection.roomId, seenChat);
+        if (chat) emit(chat);
     });
     connection.on(WebcastEvent.GIFT, event => {
         if (!connected) return;
